@@ -15,7 +15,7 @@ namespace Fort
     public class Cannon
     {
         public int level, tile;
-        public Transform root, turret, barrelRoot, vis;
+        public Transform root, turret, barrelRoot, vis, badge; public TextMeshPro badgeText; public SpriteRenderer badgeDisc;
         public Transform[] barrels;
         public float cd, kick, pop, drop = 1f;
         public Enemy target;
@@ -56,19 +56,21 @@ namespace Fort
         public static float simSpeed = 1f;
         public const float Tile = 1.6f, DeckY = 1.32f, RoadLen = 140f, TownEvery = 250f;
         public const int Cols = 3, Rows = 4, MaxLevel = 7;
-        public static readonly float[] Dmg = { 0, 1f, 2.2f, 4.8f, 10.5f, 23f, 50f, 110f };
+        public static readonly float[] Dmg = { 0, 1f, 2.6f, 6.5f, 16f, 40f, 100f, 250f };
 
         public GameState state;
         public float distance, speed = 7f, hull = 100f, hullMax = 100f, best;
         public int scrap, bought, kills, merges, town, maxLevel = 1;
-        public bool bot;
+        public bool bot; public float botDelay = 0.45f;
         public string lastEvent = "";
         public int Cost => 6 + bought * 3;
 
         public Camera cam;
         Transform world, fortRoot, fortVis, deckRoot, flagT;
         Material[] levelMats; Material ironMat, darkMat, woodMat, woodLight, woodDark, tileMat, tileHi, tileOk, tileBad, rubberMat, sandMat, roadMat, dashMat, cactusMat, rockMat, mesaMat, mesaTop, adobeMat, adobeRoof, raiderMat, bruteMat, bikeMat, headMat, scarfMat, lampMat, spikeMat, flagMat, shotMat, ringMat, skyMat, puffMat, debrisMat, glowMat, shadowMat, hpBgMat, hpFgMat;
-        Material chassisMat; Color chassisCol;
+        Material chassisMat; Color chassisCol; Material badgeMat; Transform guideGlow; float guideT;
+        bool hasCp; float cpDist, cpNext; string cpDeck; int cpScrap, cpBought, cpTown;
+        RectTransform newRunBtn; Image hintBg;
         ParticleSystem puffPs, debrisPs, glowPs, dustPs;
         Sfx sfx;
         readonly Cannon[] grid = new Cannon[Cols * Rows];
@@ -103,7 +105,7 @@ namespace Fort
 
         public static readonly Color[] LevelCols =
         {
-            Hex("#ffffff"), Hex("#c98a4b"), Hex("#4fb3ff"), Hex("#3fd17a"), Hex("#b06bff"), Hex("#ff5a6e"), Hex("#ffc93a"), Hex("#f4f4ff"),
+            Hex("#ffffff"), Hex("#c98a4b"), Hex("#4fb3ff"), Hex("#3fd17a"), Hex("#b06bff"), Hex("#ff5a6e"), Hex("#ffc93a"), Hex("#ff7ae0"),
         };
 
         Material Lit(string name, Color c, float smooth = 0.3f, float metal = 0f)
@@ -170,6 +172,7 @@ namespace Fort
             hpBgMat = Fx("HpBg", new Color(0.1f, 0.05f, 0.1f, 0.75f), 0f, false, false);
             hpFgMat = Fx("HpFg", Hex("#ff4e5e"), 0f, false, false);
             skyMat = new Material(skyShader) { name = "Sky" };
+            badgeMat = Fx("Badge", Color.white, 1f, false, false);
 
             SetupWorld();
             BuildFort();
@@ -287,6 +290,8 @@ namespace Fort
             debrisPs = MakePs("Debris", debrisMat, 1.4f, 900, false);
             glowPs = MakePs("Glow", glowMat, 0.3f, 700, false);
             dustPs = MakePs("Dust", puffMat, -0.02f, 400, true);
+            guideGlow = MeshKit.Obj("Guide", world, MeshKit.Quad, Fx("GuideMat", HDR("#5dff7a", 1.25f), 1f, true, false), Vector3.zero, Vector3.one).transform;
+            guideGlow.gameObject.SetActive(false);
         }
 
         void BuildCactus(Transform root, float s, System.Random rng)
@@ -439,8 +444,18 @@ namespace Fort
                 muzzle.transform.localRotation = Quaternion.Euler(90, 0, 0);
                 c.barrels[k] = b;
             }
-            for (int k = 0; k < Mathf.Min(l, 7); k++)
-                MeshKit.Obj("Pip", c.vis, MeshKit.Sphere, lampMat, new Vector3(-0.42f + k * 0.14f, 0.26f, -0.55f), Vector3.one * 0.11f, false);
+            if (c.badge) Destroy(c.badge.gameObject);
+            c.badge = new GameObject("Badge").transform; c.badge.SetParent(c.root, false); c.badge.localPosition = new Vector3(0, 1.3f + l * 0.07f, -0.45f);
+            var disc = MeshKit.Obj("Disc", c.badge, MeshKit.Quad, badgeMat, Vector3.zero, Vector3.one * 0.8f);
+            var mpb = new MaterialPropertyBlock(); mpb.SetColor("_Color", Color.Lerp(LevelCols[Mathf.Clamp(l, 1, MaxLevel)], Color.black, 0.15f)); disc.GetComponent<MeshRenderer>().SetPropertyBlock(mpb);
+            var ring = MeshKit.Obj("Edge", c.badge, MeshKit.Quad, badgeMat, new Vector3(0, 0, 0.01f), Vector3.one * 0.95f);
+            var mpb2 = new MaterialPropertyBlock(); mpb2.SetColor("_Color", new Color(0.18f, 0.08f, 0.04f, 0.95f)); ring.GetComponent<MeshRenderer>().SetPropertyBlock(mpb2);
+            var tgo = new GameObject("Num"); tgo.transform.SetParent(c.badge, false); tgo.transform.localPosition = new Vector3(0, 0.02f, -0.02f);
+            var tm = tgo.AddComponent<TextMeshPro>();
+            tm.font = font; if (fontOutline) tm.fontSharedMaterial = fontOutline;
+            tm.text = l.ToString(); tm.fontSize = 6f; tm.alignment = TextAlignmentOptions.Center; tm.color = Color.white;
+            tm.textWrappingMode = TextWrappingModes.NoWrap; tm.rectTransform.sizeDelta = new Vector2(1.6f, 1.2f);
+            c.badgeText = tm;
         }
 
         // ------------------------------------------------------------------ run
@@ -454,14 +469,13 @@ namespace Fort
             for (int i = 0; i < grid.Length; i++) { if (grid[i] != null) Destroy(grid[i].root.gameObject); grid[i] = null; }
             distance = 0f; hull = hullMax; scrap = 20; bought = 0; kills = 0; merges = 0; town = 0; maxLevel = 1;
             nextTownAt = TownEvery; spawnT = 0.8f; hullShown = 1f;
-            dragging = null; botDrag = null;
+            dragging = null; botDrag = null; hasCp = false;
             var c = MakeCannon(1, 7); grid[7] = c;
             UpdateHud(true);
         }
 
         public void StartGame()
         {
-            if (state == GameState.Over || state == GameState.Play) ResetRun();
             state = GameState.Play; stateT = 0f;
             titleScreen.SetActive(false); overScreen.SetActive(false); hud.SetActive(true);
             sfx.StartJingle(); sfx.Music(true);
@@ -488,6 +502,8 @@ namespace Fort
             overDist.text = Mathf.FloorToInt(distance) + " m";
             overBest.text = rec ? "NEW BEST!" : "BEST  " + Mathf.FloorToInt(best) + " m";
             overStats.text = "TOWNS " + town + "   RAIDERS " + kills + "   TOP CANNON LV" + maxLevel;
+            overTap.text = hasCp ? "TAP TO GO ON FROM TOWN " + cpTown : "TAP TO ROLL AGAIN";
+            newRunBtn.gameObject.SetActive(hasCp);
             lastEvent = "over d=" + distance.ToString("0");
             sfx.Music(false);
         }
@@ -528,7 +544,13 @@ namespace Fort
                     break;
                 case GameState.Over:
                     overT += dt;
-                    if (overT > 1.0f && (pressed || (bot && overT > 3f) || (kb != null && kb.spaceKey.wasPressedThisFrame))) { pointerWasDown = true; ResetRun(); StartGame(); }
+                    if (overT > 1.0f && (pressed || (bot && overT > 3f) || (kb != null && kb.spaceKey.wasPressedThisFrame)))
+                    {
+                        pointerWasDown = true;
+                        bool fresh = !hasCp || (pressed && newRunBtn.gameObject.activeSelf && RectTransformUtility.RectangleContainsScreenPoint(newRunBtn, pos, null));
+                        if (fresh) { ResetRun(); StartGame(); }
+                        else ContinueFromCheckpoint();
+                    }
                     break;
             }
 
@@ -536,6 +558,7 @@ namespace Fort
             UpdateShots(dt);
             UpdateEnemies(dt);
             UpdateFortVis(dt);
+            UpdateGuide(dt);
             UpdateRings(dt);
             UpdateCamera(dt);
             UpdateHud(false);
@@ -629,7 +652,8 @@ namespace Fort
                 var wp = other.root.position + Vector3.up * 0.6f;
                 Ring(wp, 3.2f, 0.45f, HDR(ColorUtility.ToHtmlStringRGB(LevelCols[other.level]), 2f));
                 for (int k = 0; k < 26; k++) Emit(glowPs, wp, Random.insideUnitSphere * 5f + Vector3.up * 3f, Color.Lerp(LevelCols[other.level] * 2f, Color.white * 2f, Random.value * 0.5f), Random.Range(0.1f, 0.22f), Random.Range(0.4f, 0.8f));
-                Float(wp + Vector3.up * 0.8f, "LV " + other.level + "!", LevelCols[other.level], 78f, 1.1f);
+                Float(wp + Vector3.up * 1.2f, "LV " + other.level + "!", LevelCols[other.level], 84f, 1.2f);
+                Float(wp + Vector3.up * 0.2f, "POWER x" + (Dmg[other.level] / Dmg[other.level - 1]).ToString("0.#"), Color.white, 52f, 1.2f);
                 sfx.Merge(other.level); shake = Mathf.Max(shake, 0.25f);
                 lastEvent = "merge to " + other.level;
                 if (!hintDone && merges >= 1) hintDone = true;
@@ -669,6 +693,52 @@ namespace Fort
             return true;
         }
 
+        public void ContinueFromCheckpoint()
+        {
+            foreach (var e in enemies) if (e.t) Destroy(e.t.gameObject);
+            enemies.Clear();
+            foreach (var s in shots) { s.t.gameObject.SetActive(false); shotPool.Enqueue(s); }
+            shots.Clear();
+            SetDeck(cpDeck);
+            distance = cpDist; nextTownAt = cpNext; town = cpTown; scrap = cpScrap; bought = cpBought;
+            hull = hullMax; hullShown = 1f; spawnT = 2f;
+            StartGame();
+            Banner("BACK AT TOWN " + cpTown, "Your cannons are waiting", 1.8f);
+            lastEvent = "continue " + cpTown;
+        }
+
+        string DeckString()
+        {
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < grid.Length; i++) sb.Append(grid[i] == null ? '.' : (char)('0' + grid[i].level));
+            return sb.ToString();
+        }
+
+        Cannon guideA, guideB;
+        void UpdateGuide(float dt)
+        {
+            guideA = guideB = null;
+            if (state == GameState.Play && dragging == null && botDrag == null && merges < 3)
+            {
+                for (int a = 0; a < grid.Length && guideA == null; a++)
+                {
+                    if (grid[a] == null || grid[a].drop < 1f) continue;
+                    for (int b = a + 1; b < grid.Length; b++)
+                        if (grid[b] != null && grid[b].drop >= 1f && grid[b].level == grid[a].level && grid[a].level < MaxLevel) { guideA = grid[a]; guideB = grid[b]; break; }
+                }
+            }
+            if (guideA == null) { guideGlow.gameObject.SetActive(false); return; }
+            guideGlow.gameObject.SetActive(true);
+            guideT += dt;
+            float k = Mathf.Repeat(guideT, 1.3f) / 1.0f;
+            var from = guideA.root.position + Vector3.up * 1.0f; var to = guideB.root.position + Vector3.up * 1.0f;
+            float e = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(k));
+            guideGlow.position = Vector3.Lerp(from, to, e) + Vector3.up * Mathf.Sin(e * Mathf.PI) * 1.2f;
+            guideGlow.rotation = cam.transform.rotation;
+            guideGlow.localScale = Vector3.one * (k > 1f ? 0f : 0.55f + Mathf.Sin(clock * 12f) * 0.08f);
+            if (Random.value < dt * 30f && k <= 1f) Emit(glowPs, guideGlow.position, Vector3.zero, HDR("#5dff7a", 1.2f), 0.22f, 0.35f);
+        }
+
         // ------------------------------------------------------------------ bot
 
         void BotUpdate(float dt)
@@ -676,7 +746,7 @@ namespace Fort
             if (botDrag != null) return;
             botT -= dt;
             if (botT > 0f) return;
-            botT = 0.45f;
+            botT = botDelay;
             // merge first
             for (int a = 0; a < grid.Length; a++)
             {
@@ -719,9 +789,9 @@ namespace Fort
             spawnT -= dt;
             if (spawnT > 0f) return;
             float d = distance;
-            float interval = Mathf.Lerp(1.25f, 0.5f, Mathf.Clamp01(d / 1600f));
+            float interval = Mathf.Lerp(1.35f, 0.7f, Mathf.Clamp01(d / 2500f));
             spawnT = interval * Random.Range(0.7f, 1.25f);
-            int pack = 1 + (Random.value < Mathf.Clamp01(d / 900f) * 0.6f ? 1 : 0) + (Random.value < Mathf.Clamp01((d - 600f) / 1500f) * 0.5f ? 1 : 0);
+            int pack = 1 + (Random.value < Mathf.Clamp01(d / 1200f) * 0.5f ? 1 : 0) + (Random.value < Mathf.Clamp01((d - 900f) / 2000f) * 0.4f ? 1 : 0);
             for (int i = 0; i < pack; i++)
             {
                 float r = Random.value;
@@ -735,16 +805,16 @@ namespace Fort
         public void SpawnEnemy(int kind)
         {
             var e = new Enemy { kind = kind };
-            float hpScale = 1f + distance / 160f + Mathf.Pow(distance / 700f, 2f);
+            float hpScale = 1f + distance / 200f + Mathf.Pow(distance / 800f, 2f);
             float side = Random.value < 0.5f ? -1f : 1f;
             float r = Random.value;
             if (r < 0.6f) e.pos = new Vector3(Random.Range(-7f, 7f), 0f, Random.Range(32f, 42f));
             else e.pos = new Vector3(side * Random.Range(9f, 12f), 0f, Random.Range(10f, 24f));
             switch (kind)
             {
-                case 1: e.maxHp = 9f * hpScale; e.speed = 3.4f; e.reward = 8 + Mathf.RoundToInt(hpScale * 2.2f); e.damage = 18; e.radius = 1.5f; break;
-                case 2: e.maxHp = 1.6f * hpScale; e.speed = 9.5f; e.reward = 2 + Mathf.RoundToInt(hpScale * 0.5f); e.damage = 6; e.radius = 0.7f; break;
-                default: e.maxHp = 3f * hpScale; e.speed = 6.2f; e.reward = 3 + Mathf.RoundToInt(hpScale * 0.8f); e.damage = 9; e.radius = 1.0f; break;
+                case 1: e.maxHp = 9f * hpScale; e.speed = 3.2f; e.reward = 9 + Mathf.RoundToInt(hpScale * 2.5f); e.damage = 15; e.radius = 1.6f; break;
+                case 2: e.maxHp = 1.6f * hpScale; e.speed = 8.5f; e.reward = 3 + Mathf.RoundToInt(hpScale * 0.6f); e.damage = 5; e.radius = 0.8f; break;
+                default: e.maxHp = 3f * hpScale; e.speed = 5.8f; e.reward = 4 + Mathf.RoundToInt(hpScale * 0.9f); e.damage = 8; e.radius = 1.15f; break;
             }
             e.hp = e.maxHp; e.wob = Random.value * 10f;
             BuildEnemyVis(e);
@@ -754,7 +824,7 @@ namespace Fort
         void BuildEnemyVis(Enemy e)
         {
             e.t = new GameObject(e.kind == 1 ? "Brute" : e.kind == 2 ? "Bike" : "Buggy").transform; e.t.SetParent(world, false);
-            e.vis = new GameObject("Vis").transform; e.vis.SetParent(e.t, false);
+            e.vis = new GameObject("Vis").transform; e.vis.SetParent(e.t, false); e.vis.localScale = Vector3.one * 1.25f;
             var wheels = new List<Transform>();
             MeshKit.Obj("Shadow", e.t, MeshKit.Quad, shadowMat, new Vector3(0, 0.03f, 0), new Vector3(e.radius * 2.2f, e.radius * 2.6f, 1f)).transform.localRotation = Quaternion.Euler(90, 0, 0);
             if (e.kind == 0)
@@ -842,7 +912,7 @@ namespace Fort
                 e.t.position = e.pos;
                 var fwd = e.vel.sqrMagnitude > 0.1f ? e.vel : Vector3.back;
                 e.t.rotation = Quaternion.Slerp(e.t.rotation, Quaternion.LookRotation(new Vector3(fwd.x, 0, fwd.z)), 1f - Mathf.Exp(-dt * 8f));
-                e.vis.localPosition = new Vector3(0, Mathf.Abs(Mathf.Sin(e.age * 13f + e.wob)) * 0.06f, 0);
+                e.vis.localPosition = new Vector3(0, Mathf.Abs(Mathf.Sin(e.age * 13f + e.wob)) * 0.06f, 0); e.vis.localScale = Vector3.one * 1.25f;
                 // the ground scrolls under them at fort speed
                 float spin = (speed + e.vel.magnitude) * dt * 120f;
                 foreach (var w in e.wheels) w.Rotate(Vector3.right, spin, Space.Self);
@@ -935,6 +1005,7 @@ namespace Fort
                 float popS = 1f + Mathf.Sin(c.pop * Mathf.PI * 2.5f) * 0.18f * c.pop;
                 c.vis.localScale = Vector3.one * s * popS;
                 c.kick = Mathf.Max(0f, c.kick - dt * 6f);
+                if (c.badge) { c.badge.rotation = cam.transform.rotation; c.badge.localScale = Vector3.one * (1f + c.pop * 0.35f + (c == guideA || c == guideB ? Mathf.Max(0f, Mathf.Sin(clock * 9f)) * 0.25f : 0f)); }
                 c.barrelRoot.localPosition = new Vector3(0, 0.35f, 0.25f - c.kick * 0.25f);
 
                 if (state != GameState.Play || held || botHeld || c.drop < 1f) continue;
@@ -947,7 +1018,7 @@ namespace Fort
                     c.cd -= dt;
                     if (c.cd <= 0f && Quaternion.Angle(c.turret.rotation, want) < 25f)
                     {
-                        c.cd = Mathf.Max(0.28f, 0.62f - c.level * 0.04f);
+                        c.cd = Mathf.Max(0.24f, 0.62f - c.level * 0.055f);
                         FireShot(c);
                     }
                 }
@@ -1045,12 +1116,13 @@ namespace Fort
         {
             town++;
             nextTownAt += TownEvery;
-            float heal = hullMax * 0.3f;
+            float heal = hullMax * 0.4f;
             hull = Mathf.Min(hullMax, hull + heal);
             int bonus = 10 + town * 8;
             scrap += bonus; scrapPunch = 1f;
             sfx.Town();
-            Banner("TOWN " + town + "!", "+" + bonus + " scrap   hull repaired", 2.0f);
+            Banner("TOWN " + town + "!", "+" + bonus + " scrap   hull repaired   checkpoint", 2.0f);
+            hasCp = true; cpDist = distance; cpNext = nextTownAt; cpDeck = DeckString(); cpScrap = scrap; cpBought = bought; cpTown = town;
             lastEvent = "town " + town;
             // a little adobe town beside the road, then an arch over it
             var rng = new System.Random(town * 31);
@@ -1098,7 +1170,7 @@ namespace Fort
                     m = o == null ? tileHi : o.level == held.level ? tileOk : tileBad;
                 }
                 else if (held != null && grid[i] != null && grid[i] != held && grid[i].level == held.level) m = (Mathf.Sin(clock * 12f) > 0f) ? tileOk : tileMat;
-                else if (held == null && canBuy && grid[i] == null) m = (Mathf.Sin(clock * 5f + i) > 0.2f) ? tileHi : tileMat;
+                else if (held == null && canBuy && bought == 0 && grid[i] == null) m = (Mathf.Sin(clock * 5f + i) > 0.2f) ? tileHi : tileMat;
                 if (tilePads[i].sharedMaterial != m) tilePads[i].sharedMaterial = m;
             }
         }
@@ -1187,7 +1259,8 @@ namespace Fort
             UIKit.Img("BuildShine", buildImg.transform, UIKit.Rounded, new Color(1, 1, 1, 0.22f), new Vector2(0.5f, 1f), new Vector2(0, -34), new Vector2(580, 50));
             UIKit.Text("BuildLabel", buildImg.transform, "BUILD CANNON", 62, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 26), new Vector2(600, 80));
             buildText = UIKit.Text("BuildCost", buildImg.transform, "8", 50, Hex("#fff2b0"), new Vector2(0.5f, 0.5f), new Vector2(0, -36), new Vector2(600, 60));
-            hintText = UIKit.Text("Hint", hud.transform, "DRAG A CANNON ONTO ITS TWIN TO MERGE", 40, Color.white, botC, new Vector2(0, 300), new Vector2(1060, 60));
+            hintBg = UIKit.Img("HintBg", hud.transform, UIKit.Rounded, new Color(0.12f, 0.3f, 0.12f, 0.8f), botC, new Vector2(0, 310), new Vector2(1040, 78));
+            hintText = UIKit.Text("Hint", hintBg.transform, "", 40, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 2), new Vector2(1020, 70));
 
             bannerText = UIKit.Text("Banner", cgo.transform, "", 130, Hex("#ffd84a"), new Vector2(0.5f, 0.5f), new Vector2(0, 560), new Vector2(1060, 170));
             bannerSub = UIKit.Text("BannerSub", cgo.transform, "", 52, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 455), new Vector2(1060, 80));
@@ -1212,6 +1285,9 @@ namespace Fort
             overBest = UIKit.Text("OverBest", card.transform, "", 56, Color.white, new Vector2(0.5f, 1f), new Vector2(0, -455), new Vector2(880, 80));
             overStats = UIKit.Text("OverStats", card.transform, "", 36, new Color(1, 1, 1, 0.85f), new Vector2(0.5f, 1f), new Vector2(0, -535), new Vector2(880, 60));
             overTap = UIKit.Text("OverTap", card.transform, "TAP TO ROLL AGAIN", 66, Color.white, new Vector2(0.5f, 0f), new Vector2(0, 90), new Vector2(880, 90));
+            var nb = UIKit.Img("NewRun", overScreen.transform, UIKit.Rounded, Hex("#6b4a3a"), new Vector2(0.5f, 0.5f), new Vector2(0, -400), new Vector2(440, 110));
+            newRunBtn = nb.rectTransform;
+            UIKit.Text("NewRunLabel", nb.transform, "NEW RUN", 56, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 2), new Vector2(440, 100));
             overScreen.SetActive(false);
 
             for (int i = 0; i < 24; i++)
@@ -1263,8 +1339,16 @@ namespace Fort
             bool afford = scrap >= Cost && FreeTile() >= 0;
             buildImg.color = afford ? Color.Lerp(Hex("#ff8a2a"), Hex("#ffb04a"), Mathf.Max(0f, Mathf.Sin(clock * 6f)) * 0.6f) : Hex("#8a6a5a");
             buildBtn.localScale = Vector3.one * (1f - buildPunch * 0.08f + (afford ? Mathf.Sin(clock * 6f) * 0.015f : 0f));
-            hintText.gameObject.SetActive(state == GameState.Play && !hintDone && distance > 25f);
-            if (hintText.gameObject.activeSelf) hintText.alpha = 0.7f + Mathf.Sin(clock * 5f) * 0.3f;
+            string hint = null;
+            if (state == GameState.Play)
+            {
+                if (guideA != null) hint = "DRAG  " + guideA.level + "  ONTO  " + guideA.level + "  =  ONE LV " + (guideA.level + 1) + " CANNON, x" + (Dmg[guideA.level + 1] / Dmg[guideA.level]).ToString("0.#") + " POWER";
+                else if (bought == 0 && scrap >= Cost) hint = "TAP  BUILD CANNON";
+                else if (FreeTile() < 0) hint = "DECK FULL: MERGE TWINS TO MAKE ROOM";
+            }
+            if (hint != null && hintText.text != hint) hintText.text = hint;
+            hintBg.gameObject.SetActive(hint != null);
+            if (hintBg.gameObject.activeSelf) hintBg.rectTransform.localScale = Vector3.one * (1f + Mathf.Max(0f, Mathf.Sin(clock * 5f)) * 0.03f);
 
             if (bannerT > 0f)
             {

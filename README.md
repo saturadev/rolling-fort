@@ -10,10 +10,10 @@ A wooden fortress on six big wheels rolls across the desert on its own. Raiders 
 ## How to play
 
 - **Tap BUILD CANNON** (or tap an empty glowing tile) to put a level 1 cannon on the deck. Each cannon costs a bit more than the last.
-- **Drag a cannon onto another of the same level** to merge them into one cannon a level higher (up to level 7: more barrels, more damage, a new colour). Drag onto an empty tile to move it, onto a different level to swap.
+- Every cannon shows its level number. **Drag a cannon onto another with the same number** to merge them into one cannon a level higher: about 2.5x the damage per shot, faster fire, more barrels and a new colour (up to level 7). A green spark shows which two to merge while you learn. Drag onto an empty tile to move it, onto a different number to swap.
 - Cannons aim and fire by themselves. Every raider you blow up pays scrap.
-- A town every 250 m repairs 30% of the hull and pays a bonus. Raiders get tougher and come in bigger packs the farther you roll.
-- When the hull hits zero the fort is wrecked. Your score is the distance; the best run is saved.
+- A town every 250 m repairs 40% of the hull, pays a bonus and saves a checkpoint. Raiders get tougher and come in bigger packs the farther you roll.
+- When the hull hits zero the fort is wrecked: tap to go on from the last town with the cannons you had there, or start a new run. Your score is the distance; the best is saved.
 - Keyboard extras: **B** builds, **R** restarts.
 
 ## How to open it
@@ -31,8 +31,8 @@ The agent compared trend snapshots to find the rising mechanic, designed its own
 ## Model and cost
 
 - Model: Claude Opus 5.5, high effort, in Claude Code.
-- Active time: 50 minutes.
-- Estimated cost at Anthropic API list prices: **$7.81** (190 input, 105,681 output, 16,565,328 cache-read and 298,431 cache-write tokens). This is an estimate, not a bill.
+- Active time: 92 minutes.
+- Estimated cost at Anthropic API list prices: **$11.30** (250 input, 139,204 output, 27,229,650 cache-read and 383,338 cache-write tokens). This is an estimate, not a bill.
 
 ## Credits
 

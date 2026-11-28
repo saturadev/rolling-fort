@@ -36,6 +36,12 @@ namespace Fort
         [SaturaHandle("Sets the simulation speed multiplier (testing only)")]
         public static string Speed(float k) { Game.simSpeed = k; return State(); }
 
+        [SaturaHandle("Sets the bot think delay in seconds (0.45 = sharp, 2+ = casual player)")]
+        public static string BotDelay(float s) { G.botDelay = s; return State(); }
+
+        [SaturaHandle("Continues from the last town checkpoint")]
+        public static string Continue() { G.ContinueFromCheckpoint(); return State(); }
+
         [SaturaHandle("Sets hull")]
         public static string Hull(float h) { G.hull = h; return State(); }
 
