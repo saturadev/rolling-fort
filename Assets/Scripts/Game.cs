@@ -1,0 +1,1321 @@
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using UnityEngine.UI;
+
+namespace Fort
+{
+    public enum GameState { Title, Play, Over }
+
+    public class Cannon
+    {
+        public int level, tile;
+        public Transform root, turret, barrelRoot, vis;
+        public Transform[] barrels;
+        public float cd, kick, pop, drop = 1f;
+        public Enemy target;
+    }
+
+    public class Enemy
+    {
+        public int kind; // 0 buggy, 1 brute, 2 bike
+        public Transform t, vis;
+        public Transform[] wheels;
+        public Vector3 pos, vel;
+        public float hp, maxHp, speed, flash, wob, age;
+        public int reward, damage;
+        public bool dead;
+        public Material mat; public Color baseCol;
+        public float radius;
+    }
+
+    public class Shot
+    {
+        public Transform t; public Enemy target; public Vector3 pos, lastTargetPos; public float dmg, life; public int level;
+    }
+
+    public class Prop { public Transform t; public float speedMul = 1f; }
+
+    /// Builds the whole game at start and runs it: a fortress on a rolling flatbed crosses the desert,
+    /// you build and merge cannons on its deck while raiders try to ram it.
+    public class Game : MonoBehaviour
+    {
+        [SerializeField] Material litTemplate;
+        [SerializeField] Shader fxShader, skyShader;
+        [SerializeField] TMP_FontAsset font;
+        [SerializeField] Material fontOutline;
+        [SerializeField] AudioClip music;
+
+        public static Game I;
+        public static float clock;
+        public static float simSpeed = 1f;
+        public const float Tile = 1.6f, DeckY = 1.32f, RoadLen = 140f, TownEvery = 250f;
+        public const int Cols = 3, Rows = 4, MaxLevel = 7;
+        public static readonly float[] Dmg = { 0, 1f, 2.2f, 4.8f, 10.5f, 23f, 50f, 110f };
+
+        public GameState state;
+        public float distance, speed = 7f, hull = 100f, hullMax = 100f, best;
+        public int scrap, bought, kills, merges, town, maxLevel = 1;
+        public bool bot;
+        public string lastEvent = "";
+        public int Cost => 6 + bought * 3;
+
+        public Camera cam;
+        Transform world, fortRoot, fortVis, deckRoot, flagT;
+        Material[] levelMats; Material ironMat, darkMat, woodMat, woodLight, woodDark, tileMat, tileHi, tileOk, tileBad, rubberMat, sandMat, roadMat, dashMat, cactusMat, rockMat, mesaMat, mesaTop, adobeMat, adobeRoof, raiderMat, bruteMat, bikeMat, headMat, scarfMat, lampMat, spikeMat, flagMat, shotMat, ringMat, skyMat, puffMat, debrisMat, glowMat, shadowMat, hpBgMat, hpFgMat;
+        Material chassisMat; Color chassisCol;
+        ParticleSystem puffPs, debrisPs, glowPs, dustPs;
+        Sfx sfx;
+        readonly Cannon[] grid = new Cannon[Cols * Rows];
+        readonly Renderer[] tilePads = new Renderer[Cols * Rows];
+        readonly List<Enemy> enemies = new List<Enemy>();
+        readonly List<Shot> shots = new List<Shot>();
+        readonly Queue<Shot> shotPool = new Queue<Shot>();
+        readonly List<Prop> props = new List<Prop>();
+        readonly List<Transform> fortWheels = new List<Transform>();
+        readonly List<(Transform t, float life, float age, float size)> rings = new List<(Transform, float, float, float)>();
+        float spawnT, stateT, shake, hullFlash, overT, townBannerD;
+        float nextTownAt = TownEvery;
+        Vector3 camBase, camLook;
+
+        // input / drag
+        bool pointerWasDown; Vector2 pressPos, lastPointer; int pressTile = -1; Cannon dragging; Vector3 dragPos; bool dragMoved; bool pressOnButton;
+        // bot
+        float botT; Cannon botDrag; int botFrom, botTo; float botDragT; Vector3 botStart;
+
+        // UI
+        Canvas canvas; RectTransform canvasRt; CanvasScaler uiScaler;
+        GameObject hud, titleScreen, overScreen;
+        TextMeshProUGUI distText, scrapText, townText, hintText, bannerText, bannerSub, buildText, titleTap, titleBest, overTitle, overDist, overBest, overTap, overStats;
+        RectTransform townFill, hullFill, buildBtn, scrapPill; Image buildImg, hullImg;
+        float townW = 380f, hullW = 640f, bannerT = -1f, scrapPunch, buildPunch, hullShown = 1f;
+        readonly List<(TextMeshProUGUI t, Vector3 world, float age, float life)> floats = new List<(TextMeshProUGUI, Vector3, float, float)>();
+        readonly Queue<TextMeshProUGUI> floatPool = new Queue<TextMeshProUGUI>();
+        bool hintDone;
+
+        static Color Hex(string h) { ColorUtility.TryParseHtmlString(h, out var c); return c; }
+        static Color HDR(string h, float k) { var c = Hex(h); return new Color(c.r * k, c.g * k, c.b * k, c.a); }
+
+        public static readonly Color[] LevelCols =
+        {
+            Hex("#ffffff"), Hex("#c98a4b"), Hex("#4fb3ff"), Hex("#3fd17a"), Hex("#b06bff"), Hex("#ff5a6e"), Hex("#ffc93a"), Hex("#f4f4ff"),
+        };
+
+        Material Lit(string name, Color c, float smooth = 0.3f, float metal = 0f)
+        {
+            var m = new Material(litTemplate) { name = name };
+            m.SetColor("_BaseColor", c); m.SetFloat("_Smoothness", smooth); m.SetFloat("_Metallic", metal);
+            return m;
+        }
+
+        Material Fx(string name, Color c, float soft, bool additive, bool vc = true)
+        {
+            var m = new Material(fxShader) { name = name };
+            m.SetColor("_Color", c); m.SetFloat("_Soft", soft); m.SetFloat("_UseVC", vc ? 1f : 0f);
+            m.SetFloat("_Add", additive ? 1f : 0f);
+            m.SetFloat("_Src", (float)(additive ? BlendMode.One : BlendMode.SrcAlpha));
+            m.SetFloat("_Dst", (float)(additive ? BlendMode.One : BlendMode.OneMinusSrcAlpha));
+            m.renderQueue = 3000;
+            return m;
+        }
+
+        void Awake()
+        {
+            I = this;
+            Application.targetFrameRate = 60;
+            UIKit.Font = font; UIKit.Outline = fontOutline;
+            try { best = PlayerPrefs.GetFloat("fort_best", 0f); } catch { best = 0f; }
+
+            levelMats = new Material[LevelCols.Length];
+            for (int i = 0; i < LevelCols.Length; i++) levelMats[i] = Lit("Lv" + i, LevelCols[i], 0.55f, i == 6 ? 0.5f : 0.15f);
+            ironMat = Lit("Iron", Hex("#4b5262"), 0.55f, 0.4f);
+            darkMat = Lit("Dark", Hex("#2a2d36"), 0.5f, 0.3f);
+            woodMat = Lit("Wood", Hex("#9a5f34"), 0.2f);
+            woodLight = Lit("WoodLight", Hex("#d6a064"), 0.2f);
+            woodDark = Lit("WoodDark", Hex("#6d3f22"), 0.2f);
+            tileMat = Lit("Tile", Hex("#c48b55"), 0.2f);
+            tileHi = Lit("TileHi", Hex("#ffe08a"), 0.3f);
+            tileOk = Lit("TileOk", Hex("#7dff9a"), 0.3f);
+            tileBad = Lit("TileBad", Hex("#ff9a7a"), 0.3f);
+            rubberMat = Lit("Rubber", Hex("#24212a"), 0.15f);
+            sandMat = Lit("Sand", Hex("#f0b877"), 0.05f);
+            roadMat = Lit("Road", Hex("#c98f5c"), 0.05f);
+            dashMat = Lit("Dash", Hex("#fbe3bd"), 0.05f);
+            cactusMat = Lit("Cactus", Hex("#3fa35a"), 0.25f);
+            rockMat = Lit("Rock", Hex("#c46f4a"), 0.1f);
+            mesaMat = Lit("Mesa", Hex("#d77a52"), 0.05f);
+            mesaTop = Lit("MesaTop", Hex("#e8a06a"), 0.05f);
+            adobeMat = Lit("Adobe", Hex("#f2c99a"), 0.1f);
+            adobeRoof = Lit("AdobeRoof", Hex("#a8573a"), 0.1f);
+            raiderMat = Lit("Raider", Hex("#7b3fe0"), 0.45f, 0.1f);
+            bruteMat = Lit("Brute", Hex("#3c3f4f"), 0.5f, 0.35f);
+            bikeMat = Lit("Bike", Hex("#e0337b"), 0.5f, 0.1f);
+            headMat = Lit("Head", Hex("#ffcf9e"), 0.3f);
+            scarfMat = Lit("Scarf", Hex("#ff3b4e"), 0.3f);
+            lampMat = Lit("Lamp", Hex("#fff3a0"), 0.9f); lampMat.EnableKeyword("_EMISSION"); lampMat.SetColor("_EmissionColor", HDR("#ffe680", 2.2f));
+            spikeMat = Lit("Spike", Hex("#d9dce6"), 0.8f, 0.8f);
+            flagMat = Lit("Flag", Hex("#ff4f5e"), 0.2f);
+            chassisCol = Hex("#8a5530"); chassisMat = Lit("Chassis", chassisCol, 0.2f);
+            shotMat = Fx("Shot", HDR("#ffd36b", 2.2f), 1f, true, false);
+            ringMat = Fx("Ring", new Color(1f, 1f, 1f, 0.9f), 2f, true, false);
+            puffMat = Fx("Puff", Color.white, 3f, false);
+            debrisMat = Fx("Debris", Color.white, 1f, false);
+            glowMat = Fx("Glow", HDR("#ffffff", 1.6f), 1f, true);
+            shadowMat = Fx("Shadow", new Color(0.35f, 0.15f, 0.05f, 0.35f), 3f, false, false);
+            hpBgMat = Fx("HpBg", new Color(0.1f, 0.05f, 0.1f, 0.75f), 0f, false, false);
+            hpFgMat = Fx("HpFg", Hex("#ff4e5e"), 0f, false, false);
+            skyMat = new Material(skyShader) { name = "Sky" };
+
+            SetupWorld();
+            BuildFort();
+            sfx = gameObject.AddComponent<Sfx>();
+            sfx.Init(music);
+            BuildUI();
+            ResetRun();
+            ShowTitle();
+        }
+
+        // ------------------------------------------------------------------ world
+
+        void SetupWorld()
+        {
+            cam = Camera.main;
+            if (cam == null) cam = new GameObject("Main Camera") { tag = "MainCamera" }.AddComponent<Camera>();
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = Hex("#ffd2a1");
+            cam.fieldOfView = 58f; cam.nearClipPlane = 0.3f; cam.farClipPlane = 260f;
+            var data = cam.GetUniversalAdditionalCameraData();
+            data.renderPostProcessing = true;
+            data.antialiasing = AntialiasingMode.FastApproximateAntialiasing;
+            data.renderShadows = true;
+            if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp) { urp.shadowDistance = 45f; }
+            camBase = new Vector3(0f, 13.2f, -12.2f); camLook = new Vector3(0f, 0f, 5.5f);
+
+            foreach (var l in FindObjectsByType<Light>(FindObjectsSortMode.None)) l.enabled = false;
+            var lg = new GameObject("Sun");
+            var sun = lg.AddComponent<Light>();
+            sun.type = LightType.Directional; sun.color = Hex("#fff0d6"); sun.intensity = 1.55f;
+            sun.shadows = LightShadows.Soft; sun.shadowStrength = 0.6f; sun.shadowBias = 0.04f; sun.shadowNormalBias = 0.3f;
+            lg.transform.rotation = Quaternion.Euler(50f, -35f, 0f);
+            RenderSettings.ambientMode = AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = Hex("#bcd6ff");
+            RenderSettings.ambientEquatorColor = Hex("#ffd9b8");
+            RenderSettings.ambientGroundColor = Hex("#d99a6a");
+            var sh = new SphericalHarmonicsL2();
+            sh.AddAmbientLight(Hex("#b8a8c8") * 0.6f);
+            sh.AddDirectionalLight(Vector3.up, Hex("#bfd8ff"), 0.5f);
+            sh.AddDirectionalLight(Vector3.back, Hex("#ffd2b0"), 0.4f);
+            RenderSettings.ambientProbe = sh;
+            RenderSettings.fog = true; RenderSettings.fogMode = FogMode.Linear; RenderSettings.fogColor = Hex("#ffd2a1");
+            RenderSettings.fogStartDistance = 45f; RenderSettings.fogEndDistance = 150f;
+
+            var vgo = new GameObject("PostFX");
+            var vol = vgo.AddComponent<Volume>();
+            vol.isGlobal = true; vol.priority = 10;
+            var prof = ScriptableObject.CreateInstance<VolumeProfile>();
+            var bloom = prof.Add<Bloom>(true);
+            bloom.intensity.Override(0.6f); bloom.threshold.Override(1.0f); bloom.scatter.Override(0.6f);
+            var vig = prof.Add<Vignette>(true);
+            vig.intensity.Override(0.24f); vig.smoothness.Override(0.5f);
+            var ton = prof.Add<Tonemapping>(true); ton.mode.Override(TonemappingMode.Neutral);
+            var ca = prof.Add<ColorAdjustments>(true); ca.saturation.Override(22f); ca.postExposure.Override(0.0f); ca.contrast.Override(16f);
+            vol.sharedProfile = prof;
+
+            if (FindFirstObjectByType<EventSystem>() == null)
+            {
+                var es = new GameObject("EventSystem");
+                es.AddComponent<EventSystem>();
+                es.AddComponent<InputSystemUIInputModule>();
+            }
+
+            world = new GameObject("World").transform;
+            MeshKit.Obj("Sky", world, MeshKit.Quad, skyMat, new Vector3(0, 30f, 150f), new Vector3(420f, 150f, 1f));
+            skyMat.SetColor("_Horizon", Hex("#ffd2a1")); skyMat.SetColor("_Top", Hex("#3d7fe0")); skyMat.SetColor("_Mid", Hex("#8cc0ff"));
+            skyMat.SetColor("_Sun", Hex("#fff1c8")); skyMat.SetVector("_SunPos", new Vector4(0.62f, 0.3f, 0, 0));
+            MeshKit.Obj("Sand", world, MeshKit.Cube, sandMat, new Vector3(0, -0.5f, 60f), new Vector3(400f, 1f, 400f), false).GetComponent<MeshRenderer>().receiveShadows = true;
+            MeshKit.Obj("Road", world, MeshKit.Cube, roadMat, new Vector3(0, -0.49f, 60f), new Vector3(9f, 1f, 400f), false).GetComponent<MeshRenderer>().receiveShadows = true;
+
+            var rng = new System.Random(7);
+            float R() => (float)rng.NextDouble();
+            // road dashes and wheel ruts
+            for (int i = 0; i < 28; i++)
+            {
+                var d = MeshKit.Obj("Dash", world, MeshKit.Cube, dashMat, new Vector3(0, 0.02f, -20f + i * 5f), new Vector3(0.35f, 0.04f, 2.2f));
+                props.Add(new Prop { t = d.transform });
+            }
+            for (int i = 0; i < 18; i++)
+            {
+                float side = i % 2 == 0 ? -1f : 1f;
+                var e = MeshKit.Obj("Edge", world, MeshKit.Cube, rockMat, new Vector3(side * (4.9f + R() * 0.4f), 0.05f, -20f + i * 7.7f), new Vector3(0.4f + R() * 0.4f, 0.12f + R() * 0.12f, 0.5f + R() * 0.5f));
+                e.transform.rotation = Quaternion.Euler(0, R() * 60f, 0);
+                props.Add(new Prop { t = e.transform });
+            }
+            // cacti and rocks
+            for (int i = 0; i < 46; i++)
+            {
+                float side = i % 2 == 0 ? -1f : 1f;
+                float x = side * (6.5f + R() * 16f);
+                float z = -20f + R() * RoadLen;
+                var root = new GameObject("Deco").transform; root.SetParent(world, false); root.position = new Vector3(x, 0, z);
+                if (R() < 0.55f) BuildCactus(root, 0.8f + R() * 0.7f, rng);
+                else
+                {
+                    var r = MeshKit.Obj("Rock", root, MeshKit.Block, rockMat, new Vector3(0, 0.3f, 0), new Vector3(1.2f + R() * 1.6f, 0.7f + R() * 1.0f, 1.1f + R() * 1.4f), true);
+                    r.transform.rotation = Quaternion.Euler(0, R() * 90f, R() * 10f);
+                }
+                props.Add(new Prop { t = root });
+            }
+            // far mesas
+            for (int i = 0; i < 14; i++)
+            {
+                float side = i % 2 == 0 ? -1f : 1f;
+                var root = new GameObject("Mesa").transform; root.SetParent(world, false);
+                root.position = new Vector3(side * (34f + R() * 30f), 0, -10f + i * 11f + R() * 6f);
+                float w = 10f + R() * 14f, h = 7f + R() * 10f, dpt = 8f + R() * 10f;
+                MeshKit.Obj("Body", root, MeshKit.Block, mesaMat, new Vector3(0, h * 0.5f, 0), new Vector3(w, h, dpt), false);
+                MeshKit.Obj("Top", root, MeshKit.Block, mesaTop, new Vector3(0, h + 0.3f, 0), new Vector3(w * 1.04f, 0.9f, dpt * 1.04f), false);
+                MeshKit.Obj("Band", root, MeshKit.Block, rockMat, new Vector3(0, h * 0.35f, 0), new Vector3(w * 1.02f, h * 0.12f, dpt * 1.02f), false);
+                props.Add(new Prop { t = root, speedMul = 0.6f });
+            }
+
+            puffPs = MakePs("Puff", puffMat, -0.05f, 900, true);
+            debrisPs = MakePs("Debris", debrisMat, 1.4f, 900, false);
+            glowPs = MakePs("Glow", glowMat, 0.3f, 700, false);
+            dustPs = MakePs("Dust", puffMat, -0.02f, 400, true);
+        }
+
+        void BuildCactus(Transform root, float s, System.Random rng)
+        {
+            float h = 2.2f * s;
+            MeshKit.Obj("Trunk", root, MeshKit.Cylinder, cactusMat, new Vector3(0, h * 0.5f, 0), new Vector3(0.55f * s, h * 0.5f, 0.55f * s), true);
+            MeshKit.Obj("Cap", root, MeshKit.Sphere, cactusMat, new Vector3(0, h, 0), new Vector3(0.55f * s, 0.55f * s, 0.55f * s), true);
+            for (int k = 0; k < 2; k++)
+            {
+                float side = k == 0 ? -1f : 1f;
+                float ay = h * (0.4f + (float)rng.NextDouble() * 0.25f);
+                MeshKit.Obj("ArmH", root, MeshKit.Cylinder, cactusMat, new Vector3(side * 0.45f * s, ay, 0), new Vector3(0.36f * s, 0.25f * s, 0.36f * s), true).transform.localRotation = Quaternion.Euler(0, 0, 90);
+                MeshKit.Obj("ArmV", root, MeshKit.Cylinder, cactusMat, new Vector3(side * 0.7f * s, ay + 0.4f * s, 0), new Vector3(0.36f * s, 0.42f * s, 0.36f * s), true);
+                MeshKit.Obj("ArmCap", root, MeshKit.Sphere, cactusMat, new Vector3(side * 0.7f * s, ay + 0.82f * s, 0), new Vector3(0.36f * s, 0.36f * s, 0.36f * s), true);
+            }
+        }
+
+        ParticleSystem MakePs(string name, Material mat, float gravity, int max, bool grow)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(world, false);
+            var ps = go.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var main = ps.main;
+            main.loop = false; main.playOnAwake = false; main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.startLifetime = 0.6f; main.startSpeed = 0f; main.startSize = 0.3f; main.gravityModifier = gravity; main.maxParticles = max;
+            var em = ps.emission; em.enabled = false;
+            var shp = ps.shape; shp.enabled = false;
+            var col = ps.colorOverLifetime; col.enabled = true;
+            var g = new Gradient();
+            g.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                      new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(grow ? 0.7f : 1f, 0.5f), new GradientAlphaKey(0f, 1f) });
+            col.color = new ParticleSystem.MinMaxGradient(g);
+            var sz = ps.sizeOverLifetime; sz.enabled = true;
+            sz.size = new ParticleSystem.MinMaxCurve(1f, grow ? AnimationCurve.EaseInOut(0f, 0.6f, 1f, 1.7f) : AnimationCurve.Linear(0f, 1f, 1f, 0.3f));
+            if (!grow) { var lv = ps.limitVelocityOverLifetime; lv.enabled = true; lv.dampen = 0.04f; lv.limit = 40f; }
+            var r = go.GetComponent<ParticleSystemRenderer>();
+            r.sharedMaterial = mat; r.renderMode = ParticleSystemRenderMode.Billboard;
+            r.shadowCastingMode = ShadowCastingMode.Off; r.receiveShadows = false;
+            r.sortingFudge = grow ? 0 : -10;
+            ps.Play();
+            return ps;
+        }
+
+        void Emit(ParticleSystem ps, Vector3 p, Vector3 v, Color c, float size, float life)
+        {
+            var e = new ParticleSystem.EmitParams { position = p, velocity = v, startColor = c, startSize = size, startLifetime = life, applyShapeToPosition = false };
+            ps.Emit(e, 1);
+        }
+
+        // ------------------------------------------------------------------ fort
+
+        public static Vector3 TilePos(int i) { int c = i % Cols, r = i / Cols; return new Vector3((c - 1) * Tile, DeckY, (r - 1.5f) * Tile); }
+
+        void BuildFort()
+        {
+            fortRoot = new GameObject("Fort").transform; fortRoot.SetParent(world, false);
+            fortVis = new GameObject("Vis").transform; fortVis.SetParent(fortRoot, false);
+            MeshKit.Obj("Shadow", fortRoot, MeshKit.Quad, shadowMat, new Vector3(0, 0.03f, 0.2f), new Vector3(7.5f, 10.5f, 1f)).transform.localRotation = Quaternion.Euler(90, 0, 0);
+            MeshKit.Obj("Chassis", fortVis, MeshKit.Block, chassisMat, new Vector3(0, 0.95f, 0.1f), new Vector3(5.6f, 0.75f, 7.6f), true);
+            MeshKit.Obj("Beam", fortVis, MeshKit.Block, darkMat, new Vector3(0, 0.55f, 0.1f), new Vector3(4.6f, 0.4f, 7.2f), true);
+            // deck boards
+            for (int i = 0; i < 9; i++)
+                MeshKit.Obj("Board", fortVis, MeshKit.Block, i % 2 == 0 ? woodLight : woodMat, new Vector3(-2.4f + i * 0.6f, 1.22f, 0.1f), new Vector3(0.58f, 0.12f, 7.3f), true);
+            // walls with crenellations
+            for (int side = -1; side <= 1; side += 2)
+            {
+                MeshKit.Obj("WallS", fortVis, MeshKit.Block, woodDark, new Vector3(side * 2.75f, 1.55f, 0.1f), new Vector3(0.3f, 0.55f, 7.6f), true);
+                for (int k = 0; k < 6; k++) MeshKit.Obj("Cren", fortVis, MeshKit.Block, woodDark, new Vector3(side * 2.75f, 1.98f, -3.3f + k * 1.36f), new Vector3(0.34f, 0.35f, 0.6f), true);
+            }
+            MeshKit.Obj("WallB", fortVis, MeshKit.Block, woodDark, new Vector3(0, 1.55f, -3.65f), new Vector3(5.8f, 0.55f, 0.3f), true);
+            for (int k = 0; k < 5; k++) MeshKit.Obj("CrenB", fortVis, MeshKit.Block, woodDark, new Vector3(-2.3f + k * 1.15f, 1.98f, -3.65f), new Vector3(0.55f, 0.35f, 0.34f), true);
+            // front plow with spikes
+            var plow = MeshKit.Obj("Plow", fortVis, MeshKit.Block, ironMat, new Vector3(0, 0.85f, 4.15f), new Vector3(5.4f, 1.1f, 0.6f), true);
+            plow.transform.localRotation = Quaternion.Euler(-25f, 0, 0);
+            for (int k = 0; k < 5; k++)
+            {
+                var sp = MeshKit.Obj("Spike", fortVis, MeshKit.Cylinder, spikeMat, new Vector3(-2.2f + k * 1.1f, 0.9f, 4.75f), new Vector3(0.18f, 0.55f, 0.18f), true);
+                sp.transform.localRotation = Quaternion.Euler(80f, 0, 0);
+                MeshKit.Obj("Tip", fortVis, MeshKit.Sphere, spikeMat, new Vector3(-2.2f + k * 1.1f, 0.98f, 5.28f), new Vector3(0.14f, 0.14f, 0.24f), true);
+            }
+            // wheels
+            for (int side = -1; side <= 1; side += 2)
+                for (int k = 0; k < 3; k++)
+                {
+                    var w = new GameObject("Wheel").transform; w.SetParent(fortVis, false);
+                    w.localPosition = new Vector3(side * 3.0f, 0.78f, -2.6f + k * 2.6f);
+                    var tire = MeshKit.Obj("Tire", w, MeshKit.Cylinder, rubberMat, Vector3.zero, new Vector3(1.56f, 0.22f, 1.56f), true);
+                    tire.transform.localRotation = Quaternion.Euler(0, 0, 90);
+                    var hub = MeshKit.Obj("Hub", w, MeshKit.Cylinder, woodLight, new Vector3(side * 0.06f, 0, 0), new Vector3(0.9f, 0.2f, 0.9f), true);
+                    hub.transform.localRotation = Quaternion.Euler(0, 0, 90);
+                    for (int s = 0; s < 3; s++)
+                    {
+                        var spoke = MeshKit.Obj("Spoke", w, MeshKit.Cube, woodDark, new Vector3(side * 0.18f, 0, 0), new Vector3(0.08f, 1.3f, 0.14f), false);
+                        spoke.transform.localRotation = Quaternion.Euler(s * 60f, 0, 0);
+                    }
+                    fortWheels.Add(w);
+                }
+            // flag
+            MeshKit.Obj("Pole", fortVis, MeshKit.Cylinder, woodDark, new Vector3(-2.75f, 2.9f, -3.65f), new Vector3(0.1f, 1.4f, 0.1f), true);
+            flagT = MeshKit.Obj("Flag", fortVis, MeshKit.Cube, flagMat, new Vector3(-2.75f + 0.55f, 3.9f, -3.65f), new Vector3(1.1f, 0.65f, 0.04f), true).transform;
+            // tile pads
+            deckRoot = new GameObject("Deck").transform; deckRoot.SetParent(fortRoot, false);
+            for (int i = 0; i < grid.Length; i++)
+            {
+                var pad = MeshKit.Obj("Pad" + i, deckRoot, MeshKit.Block, tileMat, TilePos(i) - new Vector3(0, 0.02f, 0), new Vector3(Tile * 0.86f, 0.1f, Tile * 0.86f), false);
+                pad.GetComponent<MeshRenderer>().receiveShadows = true;
+                tilePads[i] = pad.GetComponent<MeshRenderer>();
+            }
+        }
+
+        static float CannonScale(int l) => 1.0f + l * 0.07f;
+
+        Cannon MakeCannon(int level, int tile)
+        {
+            var c = new Cannon { level = level, tile = tile };
+            c.root = new GameObject("Cannon").transform; c.root.SetParent(deckRoot, false);
+            c.root.localPosition = TilePos(tile);
+            BuildCannonVis(c);
+            return c;
+        }
+
+        void BuildCannonVis(Cannon c)
+        {
+            if (c.vis) Destroy(c.vis.gameObject);
+            int l = c.level;
+            float s = CannonScale(l);
+            c.vis = new GameObject("Vis").transform; c.vis.SetParent(c.root, false);
+            c.vis.localScale = Vector3.one * s;
+            MeshKit.Obj("Base", c.vis, MeshKit.Cylinder, darkMat, new Vector3(0, 0.12f, 0), new Vector3(1.05f, 0.12f, 1.05f), true);
+            c.turret = new GameObject("Turret").transform; c.turret.SetParent(c.vis, false); c.turret.localPosition = new Vector3(0, 0.25f, 0);
+            var mat = levelMats[Mathf.Clamp(l, 1, MaxLevel)];
+            MeshKit.Obj("Body", c.turret, MeshKit.Block, mat, new Vector3(0, 0.3f, -0.05f), new Vector3(0.85f, 0.55f, 0.9f), true);
+            MeshKit.Obj("Dome", c.turret, MeshKit.Sphere, mat, new Vector3(0, 0.55f, -0.12f), new Vector3(0.62f, 0.42f, 0.62f), true);
+            if (l >= 3) MeshKit.Obj("Band", c.turret, MeshKit.Block, ironMat, new Vector3(0, 0.3f, -0.05f), new Vector3(0.9f, 0.14f, 0.95f), true);
+            if (l >= 5) for (int k = -1; k <= 1; k += 2) MeshKit.Obj("Fin", c.turret, MeshKit.Block, ironMat, new Vector3(k * 0.48f, 0.42f, -0.25f), new Vector3(0.12f, 0.45f, 0.5f), true);
+            if (l >= 6) MeshKit.Obj("Crown", c.turret, MeshKit.Sphere, levelMats[6], new Vector3(0, 0.82f, -0.12f), new Vector3(0.25f, 0.25f, 0.25f), true);
+            c.barrelRoot = new GameObject("Barrels").transform; c.barrelRoot.SetParent(c.turret, false); c.barrelRoot.localPosition = new Vector3(0, 0.35f, 0.25f);
+            int n = l <= 2 ? 1 : l <= 4 ? 2 : 3;
+            c.barrels = new Transform[n];
+            float spread = n == 1 ? 0f : n == 2 ? 0.26f : 0.25f;
+            for (int k = 0; k < n; k++)
+            {
+                float x = n == 1 ? 0 : (k - (n - 1) * 0.5f) * spread * 1.1f;
+                var b = new GameObject("Barrel").transform; b.SetParent(c.barrelRoot, false); b.localPosition = new Vector3(x, n == 3 && k == 1 ? 0.12f : 0f, 0);
+                float len = 0.55f + l * 0.05f, rad = 0.2f + l * 0.015f;
+                var tube = MeshKit.Obj("Tube", b, MeshKit.Cylinder, darkMat, new Vector3(0, 0, len * 0.5f), new Vector3(rad, len * 0.5f, rad), true);
+                tube.transform.localRotation = Quaternion.Euler(90, 0, 0);
+                var muzzle = MeshKit.Obj("Muzzle", b, MeshKit.Cylinder, ironMat, new Vector3(0, 0, len), new Vector3(rad * 1.35f, 0.07f, rad * 1.35f), true);
+                muzzle.transform.localRotation = Quaternion.Euler(90, 0, 0);
+                c.barrels[k] = b;
+            }
+            for (int k = 0; k < Mathf.Min(l, 7); k++)
+                MeshKit.Obj("Pip", c.vis, MeshKit.Sphere, lampMat, new Vector3(-0.42f + k * 0.14f, 0.26f, -0.55f), Vector3.one * 0.11f, false);
+        }
+
+        // ------------------------------------------------------------------ run
+
+        void ResetRun()
+        {
+            foreach (var e in enemies) if (e.t) Destroy(e.t.gameObject);
+            enemies.Clear();
+            foreach (var s in shots) { s.t.gameObject.SetActive(false); shotPool.Enqueue(s); }
+            shots.Clear();
+            for (int i = 0; i < grid.Length; i++) { if (grid[i] != null) Destroy(grid[i].root.gameObject); grid[i] = null; }
+            distance = 0f; hull = hullMax; scrap = 20; bought = 0; kills = 0; merges = 0; town = 0; maxLevel = 1;
+            nextTownAt = TownEvery; spawnT = 0.8f; hullShown = 1f;
+            dragging = null; botDrag = null;
+            var c = MakeCannon(1, 7); grid[7] = c;
+            UpdateHud(true);
+        }
+
+        public void StartGame()
+        {
+            if (state == GameState.Over || state == GameState.Play) ResetRun();
+            state = GameState.Play; stateT = 0f;
+            titleScreen.SetActive(false); overScreen.SetActive(false); hud.SetActive(true);
+            sfx.StartJingle(); sfx.Music(true);
+            Banner("ROLL OUT!", "Build cannons, merge twins", 1.6f);
+        }
+
+        void ShowTitle()
+        {
+            state = GameState.Title; stateT = 0f;
+            titleScreen.SetActive(true); overScreen.SetActive(false); hud.SetActive(false);
+            titleBest.text = best > 0 ? "BEST  " + Mathf.FloorToInt(best) + " m" : "";
+        }
+
+        void GameOver()
+        {
+            state = GameState.Over; stateT = 0f; overT = 0f;
+            bool rec = distance > best;
+            if (rec) { best = distance; try { PlayerPrefs.SetFloat("fort_best", best); PlayerPrefs.Save(); } catch { } }
+            sfx.Fail(); sfx.Boom(true);
+            for (int k = 0; k < 40; k++) Emit(puffPs, fortRoot.position + new Vector3(Random.Range(-2.5f, 2.5f), 1.5f, Random.Range(-3f, 3f)), Random.insideUnitSphere * 3f + Vector3.up * 3f, Color.Lerp(Hex("#5a4a44"), Hex("#ffb070"), Random.value), Random.Range(1f, 2.4f), Random.Range(0.8f, 1.6f));
+            for (int k = 0; k < 50; k++) Emit(debrisPs, fortRoot.position + new Vector3(Random.Range(-2.5f, 2.5f), 1.5f, Random.Range(-3f, 3f)), Random.insideUnitSphere * 9f + Vector3.up * 8f, Color.Lerp(Hex("#6d3f22"), Hex("#d6a064"), Random.value), Random.Range(0.2f, 0.5f), Random.Range(0.8f, 1.5f));
+            shake = 1.2f;
+            overScreen.SetActive(true); hud.SetActive(true);
+            overDist.text = Mathf.FloorToInt(distance) + " m";
+            overBest.text = rec ? "NEW BEST!" : "BEST  " + Mathf.FloorToInt(best) + " m";
+            overStats.text = "TOWNS " + town + "   RAIDERS " + kills + "   TOP CANNON LV" + maxLevel;
+            lastEvent = "over d=" + distance.ToString("0");
+            sfx.Music(false);
+        }
+
+        // ------------------------------------------------------------------ update
+
+        void Update()
+        {
+            float dt = Time.captureDeltaTime > 0f ? Time.captureDeltaTime : Time.unscaledDeltaTime;
+            dt = Mathf.Min(dt, 1f / 20f) * simSpeed;
+            clock += dt; stateT += dt;
+
+            bool down = PointerDown(out var pos);
+            if (down) lastPointer = pos; else pos = lastPointer;
+            bool pressed = down && !pointerWasDown, released = !down && pointerWasDown;
+            pointerWasDown = down;
+            var kb = Keyboard.current;
+            if (kb != null && kb.rKey.wasPressedThisFrame && state != GameState.Title) { ResetRun(); StartGame(); }
+
+            float roll = state == GameState.Over ? Mathf.Max(0f, speed * (1f - stateT * 0.8f)) : speed;
+            if (state == GameState.Title) roll = speed * 0.9f;
+            ScrollWorld(roll * dt, dt);
+
+            switch (state)
+            {
+                case GameState.Title:
+                    if (pressed || (kb != null && kb.spaceKey.wasPressedThisFrame)) { pointerWasDown = true; StartGame(); }
+                    break;
+                case GameState.Play:
+                    distance += speed * dt;
+                    HandleInput(down, pressed, released, pos);
+                    if (kb != null && kb.bKey.wasPressedThisFrame) BuyAny();
+                    if (bot) BotUpdate(dt);
+                    UpdateBotDrag(dt);
+                    SpawnUpdate(dt);
+                    if (distance >= nextTownAt) ReachTown();
+                    if (hull <= 0f) GameOver();
+                    break;
+                case GameState.Over:
+                    overT += dt;
+                    if (overT > 1.0f && (pressed || (bot && overT > 3f) || (kb != null && kb.spaceKey.wasPressedThisFrame))) { pointerWasDown = true; ResetRun(); StartGame(); }
+                    break;
+            }
+
+            UpdateCannons(dt);
+            UpdateShots(dt);
+            UpdateEnemies(dt);
+            UpdateFortVis(dt);
+            UpdateRings(dt);
+            UpdateCamera(dt);
+            UpdateHud(false);
+            UpdateUI(dt);
+        }
+
+        static bool PointerDown(out Vector2 p)
+        {
+            bool down = false; p = default;
+            var ts = Touchscreen.current;
+            if (ts != null && (ts.primaryTouch.press.isPressed || ts.primaryTouch.press.wasPressedThisFrame)) { p = ts.primaryTouch.position.ReadValue(); down = true; }
+            var m = Mouse.current;
+            if (!down && m != null && (m.leftButton.isPressed || m.leftButton.wasPressedThisFrame)) { p = m.position.ReadValue(); down = true; }
+            var pt = Pointer.current;
+            if (!down && pt != null && (pt.press.isPressed || pt.press.wasPressedThisFrame)) { p = pt.position.ReadValue(); down = true; }
+            return down;
+        }
+
+        bool DeckPoint(Vector2 screen, out Vector3 local)
+        {
+            var ray = cam.ScreenPointToRay(screen);
+            var plane = new Plane(Vector3.up, new Vector3(0, DeckY + 0.3f, 0));
+            local = default;
+            if (!plane.Raycast(ray, out float d)) return false;
+            local = fortRoot.InverseTransformPoint(ray.GetPoint(d));
+            return true;
+        }
+
+        int TileAt(Vector3 local, float slack = 0.5f)
+        {
+            int c = Mathf.RoundToInt(local.x / Tile + 1f), r = Mathf.RoundToInt(local.z / Tile + 1.5f);
+            if (c < 0 || c >= Cols || r < 0 || r >= Rows) return -1;
+            var tp = TilePos(r * Cols + c);
+            if (Mathf.Abs(local.x - tp.x) > Tile * slack + 0.2f || Mathf.Abs(local.z - tp.z) > Tile * slack + 0.2f) return -1;
+            return r * Cols + c;
+        }
+
+        bool OverButton(Vector2 screen) => buildBtn != null && RectTransformUtility.RectangleContainsScreenPoint(buildBtn, screen, null);
+
+        void HandleInput(bool down, bool pressed, bool released, Vector2 pos)
+        {
+            if (bot) return;
+            if (pressed)
+            {
+                pressPos = pos; dragMoved = false; pressTile = -1; pressOnButton = false;
+                if (OverButton(pos)) { pressOnButton = true; buildPunch = 1f; }
+                else if (DeckPoint(pos, out var lp))
+                {
+                    pressTile = TileAt(lp);
+                    if (pressTile >= 0 && grid[pressTile] != null && botDrag?.tile != pressTile) { dragging = grid[pressTile]; dragPos = lp; sfx.Lift(); }
+                }
+            }
+            if (down && dragging != null)
+            {
+                if ((pos - pressPos).magnitude > Screen.height * 0.012f) dragMoved = true;
+                if (DeckPoint(pos, out var lp)) dragPos = new Vector3(Mathf.Clamp(lp.x, -2.6f, 2.6f), DeckY, Mathf.Clamp(lp.z, -3.4f, 3.4f));
+            }
+            if (released)
+            {
+                if (pressOnButton) { if (OverButton(pos)) BuyAny(); pressOnButton = false; }
+                else if (dragging != null)
+                {
+                    int to = TileAt(dragPos, 0.62f);
+                    if (dragMoved && to >= 0 && to != dragging.tile) DropOn(dragging, to);
+                    else SnapBack(dragging);
+                    dragging = null;
+                }
+                else if (pressTile >= 0 && grid[pressTile] == null && DeckPoint(pos, out var lp2) && TileAt(lp2) == pressTile)
+                {
+                    Buy(pressTile);
+                }
+                pressTile = -1;
+            }
+        }
+
+        void SnapBack(Cannon c) { c.root.localPosition = TilePos(c.tile); c.pop = 0.5f; }
+
+        void DropOn(Cannon c, int to)
+        {
+            var other = grid[to];
+            if (other == null)
+            {
+                grid[c.tile] = null; c.tile = to; grid[to] = c; c.root.localPosition = TilePos(to); c.pop = 0.6f; sfx.Buy();
+            }
+            else if (other.level == c.level && c.level < MaxLevel)
+            {
+                grid[c.tile] = null; Destroy(c.root.gameObject);
+                other.level++; merges++;
+                BuildCannonVis(other); other.pop = 1.4f;
+                maxLevel = Mathf.Max(maxLevel, other.level);
+                var wp = other.root.position + Vector3.up * 0.6f;
+                Ring(wp, 3.2f, 0.45f, HDR(ColorUtility.ToHtmlStringRGB(LevelCols[other.level]), 2f));
+                for (int k = 0; k < 26; k++) Emit(glowPs, wp, Random.insideUnitSphere * 5f + Vector3.up * 3f, Color.Lerp(LevelCols[other.level] * 2f, Color.white * 2f, Random.value * 0.5f), Random.Range(0.1f, 0.22f), Random.Range(0.4f, 0.8f));
+                Float(wp + Vector3.up * 0.8f, "LV " + other.level + "!", LevelCols[other.level], 78f, 1.1f);
+                sfx.Merge(other.level); shake = Mathf.Max(shake, 0.25f);
+                lastEvent = "merge to " + other.level;
+                if (!hintDone && merges >= 1) hintDone = true;
+            }
+            else
+            {
+                // swap
+                int from = c.tile;
+                grid[from] = other; other.tile = from; other.root.localPosition = TilePos(from); other.pop = 0.5f;
+                grid[to] = c; c.tile = to; c.root.localPosition = TilePos(to); c.pop = 0.5f; sfx.Buy();
+            }
+        }
+
+        int FreeTile()
+        {
+            // prefer the front rows, centre first
+            int[] order = { 10, 9, 11, 7, 6, 8, 4, 3, 5, 1, 0, 2 };
+            foreach (var i in order) if (grid[i] == null) return i;
+            return -1;
+        }
+
+        public void BuyAny()
+        {
+            int t = FreeTile();
+            if (t < 0) { sfx.Denied(); Float(fortRoot.position + Vector3.up * 3f, "DECK FULL - MERGE!", Color.white, 56f, 1f); return; }
+            Buy(t);
+        }
+
+        public bool Buy(int tile)
+        {
+            if (grid[tile] != null) return false;
+            if (scrap < Cost) { sfx.Denied(); buildPunch = 1f; Float(fortRoot.TransformPoint(TilePos(tile)) + Vector3.up, "NEED " + Cost, Hex("#ff8a7a"), 54f, 0.8f); return false; }
+            scrap -= Cost; bought++;
+            var c = MakeCannon(1, tile); grid[tile] = c; c.drop = 0f; c.pop = 0.8f;
+            sfx.Buy(); scrapPunch = 0.6f;
+            lastEvent = "buy " + tile;
+            return true;
+        }
+
+        // ------------------------------------------------------------------ bot
+
+        void BotUpdate(float dt)
+        {
+            if (botDrag != null) return;
+            botT -= dt;
+            if (botT > 0f) return;
+            botT = 0.45f;
+            // merge first
+            for (int a = 0; a < grid.Length; a++)
+            {
+                if (grid[a] == null) continue;
+                for (int b = 0; b < grid.Length; b++)
+                {
+                    if (a == b || grid[b] == null) continue;
+                    if (grid[a].level == grid[b].level && grid[a].level < MaxLevel)
+                    {
+                        // drag the back one onto the front one
+                        int from = a / Cols < b / Cols ? a : b, to = from == a ? b : a;
+                        botDrag = grid[from]; botFrom = from; botTo = to; botDragT = 0f; botStart = TilePos(from);
+                        sfx.Lift();
+                        return;
+                    }
+                }
+            }
+            if (scrap >= Cost && FreeTile() >= 0) { buildPunch = 1f; BuyAny(); }
+        }
+
+        void UpdateBotDrag(float dt)
+        {
+            if (botDrag == null) return;
+            if (botDrag.root == null || grid[botFrom] != botDrag) { botDrag = null; return; }
+            botDragT += dt / 0.42f;
+            float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(botDragT));
+            var p = Vector3.Lerp(botStart, TilePos(botTo), k);
+            botDrag.root.localPosition = p + Vector3.up * (Mathf.Sin(k * Mathf.PI) * 0.9f + 0.4f);
+            if (botDragT >= 1f)
+            {
+                var c = botDrag; botDrag = null;
+                if (grid[botFrom] == c && grid[botTo] != null) DropOn(c, botTo); else SnapBack(c);
+            }
+        }
+
+        // ------------------------------------------------------------------ spawning
+
+        void SpawnUpdate(float dt)
+        {
+            spawnT -= dt;
+            if (spawnT > 0f) return;
+            float d = distance;
+            float interval = Mathf.Lerp(1.25f, 0.5f, Mathf.Clamp01(d / 1600f));
+            spawnT = interval * Random.Range(0.7f, 1.25f);
+            int pack = 1 + (Random.value < Mathf.Clamp01(d / 900f) * 0.6f ? 1 : 0) + (Random.value < Mathf.Clamp01((d - 600f) / 1500f) * 0.5f ? 1 : 0);
+            for (int i = 0; i < pack; i++)
+            {
+                float r = Random.value;
+                int kind = 0;
+                if (d > 180f && r < Mathf.Clamp(0.08f + d / 3000f, 0f, 0.3f)) kind = 1;
+                else if (d > 80f && r > 1f - Mathf.Clamp(0.12f + d / 4000f, 0f, 0.3f)) kind = 2;
+                SpawnEnemy(kind);
+            }
+        }
+
+        public void SpawnEnemy(int kind)
+        {
+            var e = new Enemy { kind = kind };
+            float hpScale = 1f + distance / 160f + Mathf.Pow(distance / 700f, 2f);
+            float side = Random.value < 0.5f ? -1f : 1f;
+            float r = Random.value;
+            if (r < 0.6f) e.pos = new Vector3(Random.Range(-7f, 7f), 0f, Random.Range(32f, 42f));
+            else e.pos = new Vector3(side * Random.Range(9f, 12f), 0f, Random.Range(10f, 24f));
+            switch (kind)
+            {
+                case 1: e.maxHp = 9f * hpScale; e.speed = 3.4f; e.reward = 8 + Mathf.RoundToInt(hpScale * 2.2f); e.damage = 18; e.radius = 1.5f; break;
+                case 2: e.maxHp = 1.6f * hpScale; e.speed = 9.5f; e.reward = 2 + Mathf.RoundToInt(hpScale * 0.5f); e.damage = 6; e.radius = 0.7f; break;
+                default: e.maxHp = 3f * hpScale; e.speed = 6.2f; e.reward = 3 + Mathf.RoundToInt(hpScale * 0.8f); e.damage = 9; e.radius = 1.0f; break;
+            }
+            e.hp = e.maxHp; e.wob = Random.value * 10f;
+            BuildEnemyVis(e);
+            enemies.Add(e);
+        }
+
+        void BuildEnemyVis(Enemy e)
+        {
+            e.t = new GameObject(e.kind == 1 ? "Brute" : e.kind == 2 ? "Bike" : "Buggy").transform; e.t.SetParent(world, false);
+            e.vis = new GameObject("Vis").transform; e.vis.SetParent(e.t, false);
+            var wheels = new List<Transform>();
+            MeshKit.Obj("Shadow", e.t, MeshKit.Quad, shadowMat, new Vector3(0, 0.03f, 0), new Vector3(e.radius * 2.2f, e.radius * 2.6f, 1f)).transform.localRotation = Quaternion.Euler(90, 0, 0);
+            if (e.kind == 0)
+            {
+                e.mat = new Material(raiderMat); e.baseCol = e.mat.GetColor("_BaseColor");
+                MeshKit.Obj("Body", e.vis, MeshKit.Block, e.mat, new Vector3(0, 0.55f, 0), new Vector3(1.3f, 0.45f, 1.9f), true);
+                MeshKit.Obj("Cage", e.vis, MeshKit.Block, darkMat, new Vector3(0, 0.95f, -0.2f), new Vector3(1.1f, 0.12f, 0.9f), true);
+                MeshKit.Obj("Head", e.vis, MeshKit.Sphere, headMat, new Vector3(0, 1.15f, -0.15f), Vector3.one * 0.42f, true);
+                MeshKit.Obj("Scarf", e.vis, MeshKit.Block, scarfMat, new Vector3(0, 1.08f, -0.15f), new Vector3(0.45f, 0.14f, 0.45f), true);
+                MeshKit.Obj("LampL", e.vis, MeshKit.Sphere, lampMat, new Vector3(-0.4f, 0.62f, 0.95f), Vector3.one * 0.2f, false);
+                MeshKit.Obj("LampR", e.vis, MeshKit.Sphere, lampMat, new Vector3(0.4f, 0.62f, 0.95f), Vector3.one * 0.2f, false);
+                MeshKit.Obj("Ram", e.vis, MeshKit.Block, spikeMat, new Vector3(0, 0.4f, 1.05f), new Vector3(1.2f, 0.25f, 0.2f), true);
+                for (int k = 0; k < 4; k++) wheels.Add(Wheel(e.vis, new Vector3(k % 2 == 0 ? -0.72f : 0.72f, 0.32f, k < 2 ? 0.6f : -0.6f), 0.64f));
+            }
+            else if (e.kind == 1)
+            {
+                e.mat = new Material(bruteMat); e.baseCol = e.mat.GetColor("_BaseColor");
+                MeshKit.Obj("Body", e.vis, MeshKit.Block, e.mat, new Vector3(0, 0.95f, -0.2f), new Vector3(2.2f, 1.1f, 2.8f), true);
+                MeshKit.Obj("Cab", e.vis, MeshKit.Block, e.mat, new Vector3(0, 1.75f, 0.55f), new Vector3(1.8f, 0.7f, 1.0f), true);
+                MeshKit.Obj("Window", e.vis, MeshKit.Block, lampMat, new Vector3(0, 1.8f, 1.06f), new Vector3(1.4f, 0.25f, 0.05f), false);
+                MeshKit.Obj("Plate", e.vis, MeshKit.Block, scarfMat, new Vector3(0, 1.05f, 1.25f), new Vector3(2.3f, 0.7f, 0.25f), true);
+                for (int k = 0; k < 4; k++)
+                {
+                    var sp = MeshKit.Obj("Spike", e.vis, MeshKit.Cylinder, spikeMat, new Vector3(-0.8f + k * 0.53f, 1.05f, 1.6f), new Vector3(0.14f, 0.35f, 0.14f), true);
+                    sp.transform.localRotation = Quaternion.Euler(90, 0, 0);
+                }
+                MeshKit.Obj("Skull", e.vis, MeshKit.Sphere, headMat, new Vector3(0, 2.25f, 0.4f), Vector3.one * 0.5f, true);
+                for (int k = 0; k < 6; k++) wheels.Add(Wheel(e.vis, new Vector3(k % 2 == 0 ? -1.15f : 1.15f, 0.48f, 0.8f - (k / 2) * 0.95f), 0.96f));
+            }
+            else
+            {
+                e.mat = new Material(bikeMat); e.baseCol = e.mat.GetColor("_BaseColor");
+                MeshKit.Obj("Frame", e.vis, MeshKit.Block, e.mat, new Vector3(0, 0.55f, 0), new Vector3(0.38f, 0.35f, 1.4f), true);
+                MeshKit.Obj("Rider", e.vis, MeshKit.Block, darkMat, new Vector3(0, 0.95f, -0.15f), new Vector3(0.45f, 0.55f, 0.35f), true);
+                MeshKit.Obj("Head", e.vis, MeshKit.Sphere, headMat, new Vector3(0, 1.35f, -0.05f), Vector3.one * 0.36f, true);
+                MeshKit.Obj("Scarf", e.vis, MeshKit.Block, scarfMat, new Vector3(0, 1.25f, -0.1f), new Vector3(0.4f, 0.12f, 0.4f), true);
+                MeshKit.Obj("Lamp", e.vis, MeshKit.Sphere, lampMat, new Vector3(0, 0.75f, 0.72f), Vector3.one * 0.2f, false);
+                wheels.Add(Wheel(e.vis, new Vector3(0, 0.3f, 0.55f), 0.6f));
+                wheels.Add(Wheel(e.vis, new Vector3(0, 0.3f, -0.55f), 0.6f));
+            }
+            e.wheels = wheels.ToArray();
+            // hp bar
+            var bar = new GameObject("Hp").transform; bar.SetParent(e.t, false); bar.localPosition = new Vector3(0, e.kind == 1 ? 3.0f : 1.8f, 0);
+            MeshKit.Obj("Bg", bar, MeshKit.Quad, hpBgMat, Vector3.zero, new Vector3(e.radius * 1.4f, 0.2f, 1f));
+            var fg = MeshKit.Obj("Fg", bar, MeshKit.Quad, hpFgMat, new Vector3(0, 0, -0.01f), new Vector3(e.radius * 1.3f, 0.12f, 1f));
+            bar.gameObject.SetActive(false);
+            e.t.position = e.pos;
+        }
+
+        Transform Wheel(Transform parent, Vector3 p, float d)
+        {
+            var w = new GameObject("W").transform; w.SetParent(parent, false); w.localPosition = p;
+            var tire = MeshKit.Obj("Tire", w, MeshKit.Cylinder, rubberMat, Vector3.zero, new Vector3(d, 0.12f, d), true);
+            tire.transform.localRotation = Quaternion.Euler(0, 0, 90);
+            MeshKit.Obj("Hub", w, MeshKit.Cube, spikeMat, Vector3.zero, new Vector3(0.26f, d * 0.4f, d * 0.4f), false);
+            return w;
+        }
+
+        static Vector3 ClosestOnFort(Vector3 p)
+        {
+            return new Vector3(Mathf.Clamp(p.x, -2.9f, 2.9f), 0f, Mathf.Clamp(p.z, -3.6f, 4.6f));
+        }
+
+        void UpdateEnemies(float dt)
+        {
+            for (int i = enemies.Count - 1; i >= 0; i--)
+            {
+                var e = enemies[i];
+                e.age += dt;
+                if (state == GameState.Play || state == GameState.Over)
+                {
+                    var target = ClosestOnFort(e.pos);
+                    // aim for a spot on the hull, not the dead centre
+                    var to = target - e.pos; to.y = 0;
+                    float dist = to.magnitude;
+                    var want = dist > 0.01f ? to / dist * e.speed : Vector3.zero;
+                    // weave a little
+                    var perp = new Vector3(want.z, 0, -want.x).normalized;
+                    want += perp * Mathf.Sin(e.age * 2.2f + e.wob) * (e.kind == 2 ? 2.2f : 0.9f) * Mathf.Clamp01(dist / 8f);
+                    if (state == GameState.Over) want = new Vector3(0, 0, -speed);
+                    e.vel = Vector3.Lerp(e.vel, want, 1f - Mathf.Exp(-dt * 3f));
+                    e.pos += e.vel * dt;
+                    if (state == GameState.Play && dist < e.radius * 0.6f + 0.25f) { Ram(e); continue; }
+                }
+                e.t.position = e.pos;
+                var fwd = e.vel.sqrMagnitude > 0.1f ? e.vel : Vector3.back;
+                e.t.rotation = Quaternion.Slerp(e.t.rotation, Quaternion.LookRotation(new Vector3(fwd.x, 0, fwd.z)), 1f - Mathf.Exp(-dt * 8f));
+                e.vis.localPosition = new Vector3(0, Mathf.Abs(Mathf.Sin(e.age * 13f + e.wob)) * 0.06f, 0);
+                // the ground scrolls under them at fort speed
+                float spin = (speed + e.vel.magnitude) * dt * 120f;
+                foreach (var w in e.wheels) w.Rotate(Vector3.right, spin, Space.Self);
+                if (e.flash > 0f) { e.flash -= dt * 6f; e.mat.SetColor("_BaseColor", Color.Lerp(e.baseCol, Color.white, Mathf.Clamp01(e.flash))); }
+                var bar = e.t.Find("Hp");
+                if (bar)
+                {
+                    bool show = e.hp < e.maxHp;
+                    if (bar.gameObject.activeSelf != show) bar.gameObject.SetActive(show);
+                    if (show)
+                    {
+                        bar.rotation = cam.transform.rotation;
+                        var fg = bar.GetChild(1);
+                        float k = Mathf.Clamp01(e.hp / e.maxHp);
+                        fg.localScale = new Vector3(e.radius * 1.3f * k, 0.12f, 1f);
+                        fg.localPosition = new Vector3(-e.radius * 1.3f * (1f - k) * 0.5f, 0, -0.01f);
+                    }
+                }
+                if (Random.value < dt * 10f) Emit(dustPs, e.pos + new Vector3(Random.Range(-0.4f, 0.4f), 0.2f, 0), new Vector3(0, 0.5f, -speed * 0.6f), new Color(0.95f, 0.78f, 0.58f, 0.6f), Random.Range(0.5f, 1.0f), 0.8f);
+                if (e.pos.z < -30f || Mathf.Abs(e.pos.x) > 40f) { Destroy(e.t.gameObject); enemies.RemoveAt(i); }
+            }
+        }
+
+        void Ram(Enemy e)
+        {
+            hull -= e.damage; hullFlash = 1f; shake = Mathf.Max(shake, e.kind == 1 ? 0.9f : 0.5f);
+            sfx.Hit(); sfx.Boom(e.kind == 1);
+            Explode(e.pos + Vector3.up * 0.8f, e.kind == 1 ? 1.6f : 1f, e.baseCol);
+            Float(e.pos + Vector3.up * 2f, "-" + e.damage, Hex("#ff5a5a"), 70f, 0.9f);
+            KillEnemy(e, false);
+            lastEvent = "ram " + e.damage;
+        }
+
+        void KillEnemy(Enemy e, bool reward)
+        {
+            e.dead = true;
+            enemies.Remove(e);
+            if (e.t) Destroy(e.t.gameObject);
+            if (reward)
+            {
+                kills++;
+                scrap += e.reward; scrapPunch = 1f;
+                sfx.Scrap(e.reward);
+                Float(e.pos + Vector3.up * 1.8f, "+" + e.reward, Hex("#ffe27a"), e.kind == 1 ? 76f : 58f, 0.9f);
+            }
+        }
+
+        void Explode(Vector3 p, float big, Color col)
+        {
+            for (int k = 0; k < 10 * big; k++) Emit(puffPs, p + Random.insideUnitSphere * 0.5f * big, Random.insideUnitSphere * 2.5f * big + Vector3.up * 1.5f + Vector3.back * speed * 0.5f, Color.Lerp(Hex("#5b4b48"), Hex("#ffcf9a"), Random.value), Random.Range(0.8f, 1.6f) * big, Random.Range(0.5f, 1.0f));
+            for (int k = 0; k < 14 * big; k++) Emit(glowPs, p, Random.insideUnitSphere * 7f * big + Vector3.up * 2f, Color.Lerp(HDR("#ffb040", 2.4f), HDR("#ffe680", 2.6f), Random.value), Random.Range(0.12f, 0.3f) * big, Random.Range(0.3f, 0.6f));
+            for (int k = 0; k < 12 * big; k++) Emit(debrisPs, p, Random.insideUnitSphere * 6f * big + Vector3.up * 6f + Vector3.back * speed * 0.6f, Random.value < 0.5f ? col : Hex("#30323d"), Random.Range(0.15f, 0.35f) * big, Random.Range(0.7f, 1.2f));
+            Ring(p, 2.4f * big, 0.3f, HDR("#ffd080", 1.8f));
+        }
+
+        // ------------------------------------------------------------------ cannons & shots
+
+        Enemy FindTarget(Vector3 from, float range)
+        {
+            Enemy bestE = null; float bestD = range * range;
+            foreach (var e in enemies)
+            {
+                if (e.dead || e.hp <= 0f) continue;
+                float d = (e.pos - from).sqrMagnitude;
+                // prefer the closest to the fort
+                float k = d - (e.pos.z < 6f ? 30f : 0f);
+                if (k < bestD) { bestD = k; bestE = e; }
+            }
+            return bestE;
+        }
+
+        void UpdateCannons(float dt)
+        {
+            for (int i = 0; i < grid.Length; i++)
+            {
+                var c = grid[i];
+                if (c == null) continue;
+                bool held = c == dragging, botHeld = c == botDrag;
+                if (held) c.root.localPosition = Vector3.Lerp(c.root.localPosition, dragPos + Vector3.up * 0.8f, 1f - Mathf.Exp(-dt * 22f));
+                else if (!botHeld) c.root.localPosition = Vector3.Lerp(c.root.localPosition, TilePos(c.tile), 1f - Mathf.Exp(-dt * 18f));
+                if (c.drop < 1f)
+                {
+                    c.drop = Mathf.Min(1f, c.drop + dt * 3.2f);
+                    float y = (1f - c.drop) * (1f - c.drop) * 5f;
+                    c.vis.localPosition = new Vector3(0, y, 0);
+                    if (c.drop >= 1f) { Ring(c.root.position + Vector3.up * 0.1f, 2f, 0.3f, new Color(1, 1, 1, 0.8f)); for (int k = 0; k < 10; k++) Emit(puffPs, c.root.position + Vector3.up * 0.2f, new Vector3(Random.Range(-2f, 2f), 0.6f, Random.Range(-2f, 2f)), new Color(0.95f, 0.82f, 0.65f, 0.8f), 0.7f, 0.5f); }
+                }
+                c.pop = Mathf.Max(0f, c.pop - dt * 3f);
+                float s = CannonScale(c.level);
+                float popS = 1f + Mathf.Sin(c.pop * Mathf.PI * 2.5f) * 0.18f * c.pop;
+                c.vis.localScale = Vector3.one * s * popS;
+                c.kick = Mathf.Max(0f, c.kick - dt * 6f);
+                c.barrelRoot.localPosition = new Vector3(0, 0.35f, 0.25f - c.kick * 0.25f);
+
+                if (state != GameState.Play || held || botHeld || c.drop < 1f) continue;
+                if (c.target == null || c.target.dead || (c.target.pos - c.root.position).sqrMagnitude > 26f * 26f) c.target = FindTarget(c.root.position, 24f);
+                if (c.target != null)
+                {
+                    var dir = c.target.pos - c.root.position; dir.y = 0;
+                    var want = Quaternion.LookRotation(dir);
+                    c.turret.rotation = Quaternion.RotateTowards(c.turret.rotation, want, dt * 540f);
+                    c.cd -= dt;
+                    if (c.cd <= 0f && Quaternion.Angle(c.turret.rotation, want) < 25f)
+                    {
+                        c.cd = Mathf.Max(0.28f, 0.62f - c.level * 0.04f);
+                        FireShot(c);
+                    }
+                }
+                else c.turret.localRotation = Quaternion.RotateTowards(c.turret.localRotation, Quaternion.identity, dt * 180f);
+            }
+        }
+
+        void FireShot(Cannon c)
+        {
+            c.kick = 1f;
+            int n = c.barrels.Length;
+            float dmgEach = Dmg[c.level] / n;
+            for (int k = 0; k < n; k++)
+            {
+                var b = c.barrels[k];
+                var muzzle = b.TransformPoint(new Vector3(0, 0, 0.75f + c.level * 0.05f));
+                var s = shotPool.Count > 0 ? shotPool.Dequeue() : new Shot { t = MeshKit.Obj("Shot", world, MeshKit.Quad, shotMat, Vector3.zero, Vector3.one).transform };
+                s.t.gameObject.SetActive(true);
+                s.pos = muzzle; s.target = c.target; s.lastTargetPos = c.target.pos; s.dmg = dmgEach; s.life = 0f; s.level = c.level;
+                float size = 0.38f + c.level * 0.06f;
+                s.t.localScale = new Vector3(size, size, 1f);
+                shots.Add(s);
+                Emit(glowPs, muzzle, b.forward * 3f, HDR("#ffd27a", 2.5f), 0.55f + c.level * 0.06f, 0.09f);
+                for (int q = 0; q < 2; q++) Emit(puffPs, muzzle, b.forward * 2.5f + Random.insideUnitSphere * 0.6f, new Color(1f, 0.93f, 0.82f, 0.75f), 0.45f + c.level * 0.05f, 0.4f);
+            }
+            sfx.Cannon(c.level);
+        }
+
+        void UpdateShots(float dt)
+        {
+            for (int i = shots.Count - 1; i >= 0; i--)
+            {
+                var s = shots[i];
+                s.life += dt;
+                Vector3 tp = s.target != null && !s.target.dead ? s.target.pos + Vector3.up * 0.7f : s.lastTargetPos;
+                if (s.target != null && !s.target.dead) s.lastTargetPos = tp;
+                var to = tp - s.pos;
+                float step = (34f + s.level * 2f) * dt;
+                bool arrive = to.magnitude <= step + 0.3f;
+                s.pos += to.normalized * Mathf.Min(step, to.magnitude);
+                // little arc
+                s.t.position = s.pos + Vector3.up * Mathf.Sin(Mathf.Clamp01(s.life * 3f) * Mathf.PI) * 0.4f;
+                s.t.rotation = cam.transform.rotation;
+                if (Random.value < 0.6f) Emit(glowPs, s.t.position, Vector3.zero, HDR("#ffb050", 1.4f), 0.18f + s.level * 0.03f, 0.18f);
+                if (arrive || s.life > 1.5f)
+                {
+                    if (s.target != null && !s.target.dead) HitEnemy(s.target, s.dmg, s.level);
+                    s.t.gameObject.SetActive(false); shots.RemoveAt(i); shotPool.Enqueue(s);
+                }
+            }
+        }
+
+        void HitEnemy(Enemy e, float dmg, int level)
+        {
+            e.hp -= dmg; e.flash = 1f;
+            for (int k = 0; k < 4; k++) Emit(glowPs, e.pos + Vector3.up * 0.8f, Random.insideUnitSphere * 4f, HDR("#ffd27a", 2f), 0.12f, 0.25f);
+            e.vel += new Vector3(0, 0, 1.2f + level * 0.2f) * 0.5f;
+            if (e.hp <= 0f)
+            {
+                Explode(e.pos + Vector3.up * 0.7f, e.kind == 1 ? 1.5f : e.kind == 2 ? 0.7f : 1f, e.baseCol);
+                sfx.Boom(e.kind == 1);
+                shake = Mathf.Max(shake, e.kind == 1 ? 0.45f : 0.12f);
+                KillEnemy(e, true);
+            }
+        }
+
+        // ------------------------------------------------------------------ world motion & fx
+
+        void ScrollWorld(float dz, float dt)
+        {
+            foreach (var p in props)
+            {
+                var pos = p.t.position;
+                pos.z -= dz * p.speedMul;
+                float len = p.speedMul < 1f ? 154f : RoadLen;
+                if (pos.z < -24f) pos.z += len;
+                p.t.position = pos;
+            }
+            foreach (var w in fortWheels) w.Rotate(Vector3.right, dz / 0.78f * Mathf.Rad2Deg, Space.Self);
+            if (dz > 0f)
+                for (int s = -1; s <= 1; s += 2)
+                    if (Random.value < dt * 16f) Emit(dustPs, new Vector3(s * 3f + Random.Range(-0.3f, 0.3f), 0.25f, -3.4f), new Vector3(s * 0.6f, 0.6f, -dz / dt * 0.6f), new Color(0.97f, 0.8f, 0.6f, 0.65f), Random.Range(0.8f, 1.5f), 1.0f);
+            // town buildings roll past
+            for (int i = townProps.Count - 1; i >= 0; i--)
+            {
+                var t = townProps[i];
+                t.position += Vector3.back * dz;
+                if (t.position.z < -30f) { Destroy(t.gameObject); townProps.RemoveAt(i); }
+            }
+        }
+
+        readonly List<Transform> townProps = new List<Transform>();
+
+        void ReachTown()
+        {
+            town++;
+            nextTownAt += TownEvery;
+            float heal = hullMax * 0.3f;
+            hull = Mathf.Min(hullMax, hull + heal);
+            int bonus = 10 + town * 8;
+            scrap += bonus; scrapPunch = 1f;
+            sfx.Town();
+            Banner("TOWN " + town + "!", "+" + bonus + " scrap   hull repaired", 2.0f);
+            lastEvent = "town " + town;
+            // a little adobe town beside the road, then an arch over it
+            var rng = new System.Random(town * 31);
+            for (int k = 0; k < 6; k++)
+            {
+                float side = k % 2 == 0 ? -1f : 1f;
+                var h = new GameObject("House").transform; h.SetParent(world, false);
+                h.position = new Vector3(side * (7.5f + (float)rng.NextDouble() * 5f), 0, 30f + k * 4.5f);
+                float w = 3f + (float)rng.NextDouble() * 2f, hh = 2.2f + (float)rng.NextDouble() * 2.2f;
+                MeshKit.Obj("Wall", h, MeshKit.Block, adobeMat, new Vector3(0, hh * 0.5f, 0), new Vector3(w, hh, w), true);
+                MeshKit.Obj("Roof", h, MeshKit.Block, adobeRoof, new Vector3(0, hh + 0.15f, 0), new Vector3(w * 1.08f, 0.3f, w * 1.08f), true);
+                MeshKit.Obj("Door", h, MeshKit.Block, woodDark, new Vector3(-side * w * 0.5f, 0.6f, 0), new Vector3(0.1f, 1.2f, 0.8f), false);
+                townProps.Add(h);
+            }
+            for (int s = -1; s <= 1; s += 2)
+            {
+                var post = new GameObject("TownPost").transform; post.SetParent(world, false); post.position = new Vector3(s * 5.6f, 0, 24f);
+                MeshKit.Obj("Pole", post, MeshKit.Cylinder, woodDark, new Vector3(0, 2.4f, 0), new Vector3(0.35f, 2.4f, 0.35f), true);
+                MeshKit.Obj("Sign", post, MeshKit.Block, adobeMat, new Vector3(-s * 0.9f, 3.6f, 0), new Vector3(2.2f, 0.9f, 0.2f), true);
+                MeshKit.Obj("Flag", post, MeshKit.Cube, flagMat, new Vector3(-s * 0.5f, 4.6f, 0), new Vector3(1.0f, 0.55f, 0.05f), true);
+                townProps.Add(post);
+            }
+        }
+
+        void UpdateFortVis(float dt)
+        {
+            hullFlash = Mathf.Max(0f, hullFlash - dt * 3f);
+            chassisMat.SetColor("_BaseColor", Color.Lerp(chassisCol, Hex("#ff3030"), hullFlash * 0.8f));
+            float bob = Mathf.Sin(clock * 9f) * 0.025f + Mathf.Sin(clock * 3.3f) * 0.02f;
+            fortVis.localPosition = new Vector3(0, bob, 0);
+            fortVis.localRotation = Quaternion.Euler(Mathf.Sin(clock * 2.1f) * 0.6f, 0, Mathf.Sin(clock * 1.7f) * 0.8f);
+            deckRoot.localPosition = fortVis.localPosition; deckRoot.localRotation = fortVis.localRotation;
+            if (flagT) flagT.localRotation = Quaternion.Euler(0, Mathf.Sin(clock * 7f) * 14f, 0);
+            // tile highlights
+            int hover = -1;
+            Cannon held = dragging ?? botDrag;
+            if (held != null) hover = dragging != null ? TileAt(dragPos, 0.62f) : botTo;
+            bool canBuy = state == GameState.Play && scrap >= Cost;
+            for (int i = 0; i < grid.Length; i++)
+            {
+                Material m = tileMat;
+                if (held != null && i == hover && i != held.tile)
+                {
+                    var o = grid[i];
+                    m = o == null ? tileHi : o.level == held.level ? tileOk : tileBad;
+                }
+                else if (held != null && grid[i] != null && grid[i] != held && grid[i].level == held.level) m = (Mathf.Sin(clock * 12f) > 0f) ? tileOk : tileMat;
+                else if (held == null && canBuy && grid[i] == null) m = (Mathf.Sin(clock * 5f + i) > 0.2f) ? tileHi : tileMat;
+                if (tilePads[i].sharedMaterial != m) tilePads[i].sharedMaterial = m;
+            }
+        }
+
+        void Ring(Vector3 p, float size, float life, Color c)
+        {
+            var go = MeshKit.Obj("Ring", world, MeshKit.Quad, ringMat, p, Vector3.zero);
+            var mr = go.GetComponent<MeshRenderer>();
+            var mpb = new MaterialPropertyBlock(); mpb.SetColor("_Color", c); mr.SetPropertyBlock(mpb);
+            rings.Add((go.transform, life, 0f, size));
+        }
+
+        void UpdateRings(float dt)
+        {
+            for (int i = rings.Count - 1; i >= 0; i--)
+            {
+                var r = rings[i];
+                r.age += dt;
+                float k = r.age / r.life;
+                if (k >= 1f) { Destroy(r.t.gameObject); rings.RemoveAt(i); continue; }
+                r.t.localScale = Vector3.one * r.size * Mathf.Lerp(0.3f, 1f, 1f - (1f - k) * (1f - k));
+                r.t.rotation = cam.transform.rotation;
+                rings[i] = r;
+            }
+        }
+
+        void UpdateCamera(float dt)
+        {
+            shake = Mathf.Max(0f, shake - dt * 2.2f);
+            var sh = new Vector3(Mathf.PerlinNoise(clock * 25f, 0f) - 0.5f, Mathf.PerlinNoise(0f, clock * 25f) - 0.5f, 0f) * shake * 0.9f;
+            float aspect = (float)Screen.width / Mathf.Max(1, Screen.height);
+            // wider screens: pull back less so the road ahead does not fill everything
+            float pull = Mathf.Lerp(1f, 0.82f, Mathf.Clamp01((aspect - 0.6f) / 1.2f));
+            var basePos = new Vector3(0, camBase.y * pull, camBase.z * pull);
+            if (state == GameState.Title) basePos = new Vector3(Mathf.Sin(clock * 0.3f) * 1.5f, basePos.y + 1.5f, basePos.z - 1f);
+            cam.transform.position = Vector3.Lerp(cam.transform.position, basePos, 1f - Mathf.Exp(-dt * 3f)) + sh;
+            cam.transform.LookAt(camLook + sh * 0.5f);
+        }
+
+        // ------------------------------------------------------------------ UI
+
+        void BuildUI()
+        {
+            var cgo = new GameObject("Canvas");
+            canvas = cgo.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 10;
+            var scaler = cgo.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1080, 1920);
+            scaler.matchWidthOrHeight = 0f;
+            uiScaler = scaler;
+            cgo.AddComponent<GraphicRaycaster>();
+            canvasRt = (RectTransform)cgo.transform;
+            var panel = new Color(0.22f, 0.1f, 0.06f, 0.62f);
+            var topL = Vector2.up; var topR = Vector2.one; var topC = new Vector2(0.5f, 1f); var botC = new Vector2(0.5f, 0f);
+
+            hud = new GameObject("HUD", typeof(RectTransform)); hud.transform.SetParent(cgo.transform, false); UIKit.Stretch((RectTransform)hud.transform);
+            var dpill = UIKit.Img("DistPill", hud.transform, UIKit.Rounded, panel, topL, new Vector2(230, -100), new Vector2(400, 150));
+            distText = UIKit.Text("Dist", dpill.transform, "0 m", 74, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 22), new Vector2(380, 90));
+            var tbar = UIKit.Img("TownBar", dpill.transform, UIKit.Rounded, new Color(0, 0, 0, 0.35f), new Vector2(0.5f, 0.5f), new Vector2(0, -42), new Vector2(townW, 30));
+            townFill = UIKit.Img("Fill", tbar.transform, UIKit.Rounded, Hex("#ffcf4a"), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(0, 30)).rectTransform;
+            townFill.pivot = new Vector2(0f, 0.5f);
+            townText = UIKit.Text("Town", tbar.transform, "TOWN 1", 28, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(townW, 30));
+
+            var spill = UIKit.Img("ScrapPill", hud.transform, UIKit.Rounded, panel, topR, new Vector2(-200, -100), new Vector2(340, 110));
+            scrapPill = spill.rectTransform;
+            var gear = UIKit.Img("Gear", spill.transform, UIKit.Circle, Hex("#ffd24a"), new Vector2(0f, 0.5f), new Vector2(62, 0), new Vector2(68, 68));
+            UIKit.Img("GearHole", gear.transform, UIKit.Circle, Hex("#9a5a20"), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(26, 26));
+            for (int k = 0; k < 8; k++)
+            {
+                var tooth = UIKit.Img("Tooth", gear.transform, null, Hex("#ffd24a"), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(16, 86));
+                tooth.rectTransform.localRotation = Quaternion.Euler(0, 0, k * 22.5f);
+                tooth.transform.SetAsFirstSibling();
+            }
+            scrapText = UIKit.Text("Scrap", spill.transform, "0", 66, Hex("#ffe27a"), new Vector2(0.5f, 0.5f), new Vector2(36, 2), new Vector2(240, 100));
+
+            var hbar = UIKit.Img("HullBar", hud.transform, UIKit.Rounded, panel, topC, new Vector2(0, -230), new Vector2(hullW + 24, 56));
+            var hfillBg = UIKit.Img("HullBg", hbar.transform, UIKit.Rounded, new Color(0, 0, 0, 0.35f), new Vector2(0f, 0.5f), new Vector2(12 + hullW * 0.5f, 0), new Vector2(hullW, 36));
+            hullImg = UIKit.Img("HullFill", hbar.transform, UIKit.Rounded, Hex("#5ee07a"), new Vector2(0f, 0.5f), new Vector2(12, 0), new Vector2(hullW, 36));
+            hullFill = hullImg.rectTransform; hullFill.pivot = new Vector2(0f, 0.5f);
+            UIKit.Text("HullLabel", hbar.transform, "FORT HULL", 30, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(hullW, 40));
+
+            buildImg = UIKit.Img("Build", hud.transform, UIKit.Rounded, Hex("#ff8a2a"), botC, new Vector2(0, 170), new Vector2(620, 170));
+            buildBtn = buildImg.rectTransform;
+            UIKit.Img("BuildShine", buildImg.transform, UIKit.Rounded, new Color(1, 1, 1, 0.22f), new Vector2(0.5f, 1f), new Vector2(0, -34), new Vector2(580, 50));
+            UIKit.Text("BuildLabel", buildImg.transform, "BUILD CANNON", 62, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 26), new Vector2(600, 80));
+            buildText = UIKit.Text("BuildCost", buildImg.transform, "8", 50, Hex("#fff2b0"), new Vector2(0.5f, 0.5f), new Vector2(0, -36), new Vector2(600, 60));
+            hintText = UIKit.Text("Hint", hud.transform, "DRAG A CANNON ONTO ITS TWIN TO MERGE", 40, Color.white, botC, new Vector2(0, 300), new Vector2(1060, 60));
+
+            bannerText = UIKit.Text("Banner", cgo.transform, "", 130, Hex("#ffd84a"), new Vector2(0.5f, 0.5f), new Vector2(0, 560), new Vector2(1060, 170));
+            bannerSub = UIKit.Text("BannerSub", cgo.transform, "", 52, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 455), new Vector2(1060, 80));
+
+            // title
+            titleScreen = new GameObject("Title", typeof(RectTransform)); titleScreen.transform.SetParent(cgo.transform, false); UIKit.Stretch((RectTransform)titleScreen.transform);
+            UIKit.Img("Shade", titleScreen.transform, UIKit.VGrad, new Color(0.25f, 0.08f, 0.02f, 0.5f), topC, new Vector2(0, -420), new Vector2(1600, 840));
+            var t1 = UIKit.Text("Logo1", titleScreen.transform, "ROLLING", 180, Hex("#ffd84a"), topC, new Vector2(0, -250), new Vector2(1060, 210));
+            var t2 = UIKit.Text("Logo2", titleScreen.transform, "FORT", 250, Hex("#ff7a3a"), topC, new Vector2(0, -460), new Vector2(1060, 260));
+            t1.rectTransform.localRotation = Quaternion.Euler(0, 0, 3); t2.rectTransform.localRotation = Quaternion.Euler(0, 0, -3);
+            UIKit.Text("Sub", titleScreen.transform, "Build. Merge. Keep rolling.", 58, Color.white, topC, new Vector2(0, -640), new Vector2(1060, 80));
+            titleTap = UIKit.Text("Tap", titleScreen.transform, "TAP TO ROLL", 90, Color.white, botC, new Vector2(0, 330), new Vector2(1060, 120));
+            titleBest = UIKit.Text("Best", titleScreen.transform, "", 46, Hex("#ffe27a"), botC, new Vector2(0, 225), new Vector2(1060, 70));
+
+            // game over
+            overScreen = new GameObject("Over", typeof(RectTransform)); overScreen.transform.SetParent(cgo.transform, false); UIKit.Stretch((RectTransform)overScreen.transform);
+            var dim = UIKit.Img("Dim", overScreen.transform, null, new Color(0.12f, 0.04f, 0.02f, 0.55f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(4000, 4000));
+            var card = UIKit.Img("Card", overScreen.transform, UIKit.Rounded, new Color(0.25f, 0.11f, 0.06f, 0.92f), new Vector2(0.5f, 0.5f), new Vector2(0, 80), new Vector2(900, 760));
+            overTitle = UIKit.Text("OverTitle", card.transform, "FORT WRECKED", 104, Hex("#ff7a5a"), new Vector2(0.5f, 1f), new Vector2(0, -110), new Vector2(880, 140));
+            UIKit.Text("Rolled", card.transform, "YOU ROLLED", 46, new Color(1, 1, 1, 0.85f), new Vector2(0.5f, 1f), new Vector2(0, -215), new Vector2(880, 70));
+            overDist = UIKit.Text("OverDist", card.transform, "0 m", 170, Hex("#ffd84a"), new Vector2(0.5f, 1f), new Vector2(0, -330), new Vector2(880, 190));
+            overBest = UIKit.Text("OverBest", card.transform, "", 56, Color.white, new Vector2(0.5f, 1f), new Vector2(0, -455), new Vector2(880, 80));
+            overStats = UIKit.Text("OverStats", card.transform, "", 36, new Color(1, 1, 1, 0.85f), new Vector2(0.5f, 1f), new Vector2(0, -535), new Vector2(880, 60));
+            overTap = UIKit.Text("OverTap", card.transform, "TAP TO ROLL AGAIN", 66, Color.white, new Vector2(0.5f, 0f), new Vector2(0, 90), new Vector2(880, 90));
+            overScreen.SetActive(false);
+
+            for (int i = 0; i < 24; i++)
+            {
+                var ft = UIKit.Text("Float", cgo.transform, "", 60, Color.white, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(700, 100));
+                ft.gameObject.SetActive(false);
+                floatPool.Enqueue(ft);
+            }
+        }
+
+        void Banner(string a, string b, float t) { bannerText.text = a; bannerSub.text = b; bannerT = t; }
+
+        public void Float(Vector3 world, string text, Color c, float size, float life)
+        {
+            TextMeshProUGUI t;
+            if (floatPool.Count > 0) t = floatPool.Dequeue();
+            else if (floats.Count > 0) { t = floats[0].t; floats.RemoveAt(0); }
+            else return;
+            t.gameObject.SetActive(true); t.text = text; t.color = c; t.fontSize = size;
+            floats.Add((t, world, 0f, life));
+        }
+
+        int shownScrap = -1, shownCost = -1, shownDist = -1;
+        void UpdateHud(bool force)
+        {
+            if (distText == null) return;
+            int d = Mathf.FloorToInt(distance);
+            if (force || d != shownDist) { shownDist = d; distText.text = d + " m"; }
+            if (force || scrap != shownScrap) { shownScrap = scrap; scrapText.text = scrap.ToString(); }
+            if (force || Cost != shownCost) { shownCost = Cost; buildText.text = "COST " + Cost; }
+            float into = 1f - (nextTownAt - distance) / TownEvery;
+            townFill.sizeDelta = new Vector2(townW * Mathf.Clamp01(into), 30);
+            townText.text = "TOWN " + (town + 1) + "  " + Mathf.CeilToInt(Mathf.Max(0f, nextTownAt - distance)) + " m";
+        }
+
+        void UpdateUI(float dt)
+        {
+            // narrower than 9:16: scale by width so nothing clips; wider: scale by height
+            uiScaler.matchWidthOrHeight = (float)Screen.width / Mathf.Max(1, Screen.height) < 0.5625f ? 0f : 1f;
+            float hk = Mathf.Clamp01(hull / hullMax);
+            hullShown = Mathf.Lerp(hullShown, hk, 1f - Mathf.Exp(-dt * 8f));
+            hullFill.sizeDelta = new Vector2(hullW * hullShown, 36);
+            hullImg.color = Color.Lerp(Hex("#ff4a4a"), Hex("#5ee07a"), Mathf.Clamp01((hullShown - 0.2f) / 0.5f));
+            if (hk < 0.3f && state == GameState.Play) hullImg.color = Color.Lerp(hullImg.color, Color.white, Mathf.Max(0f, Mathf.Sin(clock * 14f)) * 0.5f);
+
+            scrapPunch = Mathf.Max(0f, scrapPunch - dt * 4f);
+            scrapPill.localScale = Vector3.one * (1f + scrapPunch * 0.12f);
+            buildPunch = Mathf.Max(0f, buildPunch - dt * 5f);
+            bool afford = scrap >= Cost && FreeTile() >= 0;
+            buildImg.color = afford ? Color.Lerp(Hex("#ff8a2a"), Hex("#ffb04a"), Mathf.Max(0f, Mathf.Sin(clock * 6f)) * 0.6f) : Hex("#8a6a5a");
+            buildBtn.localScale = Vector3.one * (1f - buildPunch * 0.08f + (afford ? Mathf.Sin(clock * 6f) * 0.015f : 0f));
+            hintText.gameObject.SetActive(state == GameState.Play && !hintDone && distance > 25f);
+            if (hintText.gameObject.activeSelf) hintText.alpha = 0.7f + Mathf.Sin(clock * 5f) * 0.3f;
+
+            if (bannerT > 0f)
+            {
+                bannerT -= dt;
+                float a = Mathf.Clamp01(bannerT / 0.35f);
+                float pop = 1f + Mathf.Max(0f, 1f - (2.0f - bannerT) * 4f) * 0.3f;
+                bannerText.alpha = a; bannerSub.alpha = a;
+                bannerText.rectTransform.localScale = Vector3.one * pop;
+            }
+            else { bannerText.alpha = 0f; bannerSub.alpha = 0f; }
+
+            if (state == GameState.Title) { titleTap.alpha = 0.6f + Mathf.Sin(clock * 4f) * 0.4f; titleTap.rectTransform.localScale = Vector3.one * (1f + Mathf.Sin(clock * 4f) * 0.04f); }
+            if (state == GameState.Over) { overTap.alpha = overT > 1f ? 0.6f + Mathf.Sin(clock * 4f) * 0.4f : 0f; overScreen.transform.localScale = Vector3.one * (1f + Mathf.Max(0f, 0.25f - overT) * 1.2f); }
+
+            for (int i = floats.Count - 1; i >= 0; i--)
+            {
+                var f = floats[i];
+                f.age += dt;
+                if (f.age >= f.life) { f.t.gameObject.SetActive(false); floatPool.Enqueue(f.t); floats.RemoveAt(i); continue; }
+                var sp = cam.WorldToScreenPoint(f.world + Vector3.up * f.age * 1.6f);
+                if (sp.z < 0) { f.t.alpha = 0; floats[i] = f; continue; }
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRt, sp, null, out var lp);
+                f.t.rectTransform.anchoredPosition = lp;
+                float k = f.age / f.life;
+                f.t.alpha = k < 0.7f ? 1f : 1f - (k - 0.7f) / 0.3f;
+                f.t.rectTransform.localScale = Vector3.one * (k < 0.12f ? Mathf.Lerp(0.5f, 1.2f, k / 0.12f) : Mathf.Lerp(1.2f, 1f, Mathf.Clamp01((k - 0.12f) / 0.2f)));
+                floats[i] = f;
+            }
+        }
+
+        // ------------------------------------------------------------------ test hooks
+
+        public string StateLine()
+        {
+            var lv = new System.Text.StringBuilder();
+            for (int i = 0; i < grid.Length; i++) lv.Append(grid[i] == null ? "." : grid[i].level.ToString());
+            return "state=" + state + " d=" + distance.ToString("0") + " hull=" + hull.ToString("0") + " scrap=" + scrap + " cost=" + Cost + " deck=" + lv + " enemies=" + enemies.Count + " kills=" + kills + " merges=" + merges + " town=" + town + " maxLv=" + maxLevel + " last='" + lastEvent + "' fps=" + (1f / Mathf.Max(0.0001f, Time.smoothDeltaTime)).ToString("0");
+        }
+
+        public void TestMerge(int from, int to) { if (grid[from] != null && grid[to] != null) DropOn(grid[from], to); }
+        public void Give(int n) { scrap += n; }
+        public void Jump(float d) { distance = d; nextTownAt = (Mathf.Floor(d / TownEvery) + 1) * TownEvery; town = Mathf.FloorToInt(d / TownEvery); }
+        public void SetDeck(string levels)
+        {
+            botDrag = null; dragging = null;
+            for (int i = 0; i < grid.Length; i++) { if (grid[i] != null) Destroy(grid[i].root.gameObject); grid[i] = null; }
+            for (int i = 0; i < Mathf.Min(levels.Length, grid.Length); i++)
+            {
+                int l = levels[i] - '0';
+                if (l >= 1 && l <= MaxLevel) { grid[i] = MakeCannon(l, i); maxLevel = Mathf.Max(maxLevel, l); }
+            }
+        }
+    }
+}
