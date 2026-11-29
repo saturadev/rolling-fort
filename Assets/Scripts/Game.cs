@@ -28,7 +28,8 @@ namespace Fort
         public Transform[] wheels;
         public Vector3 pos, vel;
         public float hp, maxHp, speed, flash, wob, age;
-        public int reward, damage, bombs; public float bombCd;
+        public int reward, damage, bombs, taps, tile = -1; public float bombCd, scale = 1f, jumpT, kickT, punch, hitT, boardDps, phase, throwT;
+        public bool boarded, kicked; public Vector3 jumpFrom, kickVel; public Transform legL, legR, armL, armR, head;
         public bool dead;
         public Material mat; public Color baseCol;
         public float radius;
@@ -66,14 +67,14 @@ namespace Fort
         public GameState state;
         public float distance, speed = 7f, hull = 100f, hullMax = 100f, best;
         public int scrap, bought, kills, merges, town, maxLevel = 1;
-        public bool bot; public float botDelay = 0.45f;
+        public bool bot; public float botDelay = 0.45f; float botPunchT;
         public string lastEvent = "";
         public int Cost => 6 + bought * 3;
 
         public Camera cam;
         Transform world, fortRoot, fortVis, deckRoot, flagT;
         Material[] levelMats; Material ironMat, darkMat, woodMat, woodLight, woodDark, tileMat, tileHi, tileOk, tileBad, rubberMat, sandMat, roadMat, dashMat, cactusMat, rockMat, mesaMat, mesaTop, adobeMat, adobeRoof, raiderMat, bruteMat, bikeMat, headMat, scarfMat, lampMat, spikeMat, flagMat, shotMat, ringMat, skyMat, puffMat, debrisMat, glowMat, shadowMat, hpBgMat, hpFgMat;
-        Material chassisMat; Color chassisCol; Material bombRingMat, bombFillMat, stickMat, bossMat;
+        Material chassisMat; Color chassisCol; Material goblinSkin, ogreSkin, chiefSkin, clothMat, eyeMat; int boardHintsLeft = 3; public int kicks; Material bombRingMat, bombFillMat, stickMat, bossMat;
         readonly List<Bomb> bombs = new List<Bomb>();
         public int dodges, bombHits; int bombHintsLeft = 3;
         public Enemy boss; float bossHpFor; public bool bossActive; float bossBombT, bossShotT;
@@ -186,6 +187,8 @@ namespace Fort
             bombFillMat = Fx("BombFill", new Color(1f, 0.15f, 0.1f, 0.45f), 1f, false, false);
             stickMat = Lit("Dynamite", Hex("#e8282e"), 0.4f);
             bossMat = Lit("Boss", Hex("#2b2230"), 0.5f, 0.4f);
+            goblinSkin = Lit("GoblinSkin", Hex("#6fcf4a"), 0.35f); ogreSkin = Lit("OgreSkin", Hex("#9a8ad6"), 0.3f); chiefSkin = Lit("ChiefSkin", Hex("#d0583f"), 0.3f);
+            clothMat = Lit("Cloth", Hex("#7a4a2a"), 0.2f); eyeMat = Lit("Eye", Hex("#fffbe8"), 0.6f);
 
             SetupWorld();
             BuildFort();
@@ -482,7 +485,7 @@ namespace Fort
             for (int i = 0; i < grid.Length; i++) { if (grid[i] != null) Destroy(grid[i].root.gameObject); grid[i] = null; }
             distance = 0f; hull = hullMax; scrap = 20; bought = 0; kills = 0; merges = 0; town = 0; maxLevel = 1;
             nextTownAt = TownEvery; spawnT = 0.8f; hullShown = 1f;
-            dragging = null; botDrag = null; hasCp = false; ClearBombs(); bossActive = false; boss = null; bossHpFor = 0f; bombHintsLeft = 3; dodges = 0; bombHits = 0;
+            dragging = null; botDrag = null; hasCp = false; ClearBombs(); bossActive = false; boss = null; bossHpFor = 0f; bombHintsLeft = 3; boardHintsLeft = 3; kicks = 0; dodges = 0; bombHits = 0;
             var c = MakeCannon(1, 7); grid[7] = c;
             UpdateHud(true);
         }
@@ -492,7 +495,7 @@ namespace Fort
             state = GameState.Play; stateT = 0f;
             titleScreen.SetActive(false); overScreen.SetActive(false); hud.SetActive(true);
             sfx.StartJingle(); sfx.Music(true);
-            Banner("ROLL OUT!", "Reach the town and beat its war rig", 1.8f);
+            Banner("ROLL OUT!", "Reach the town and beat its ogre chief", 1.8f);
         }
 
         void ShowTitle()
@@ -516,7 +519,7 @@ namespace Fort
             overDist.text = Mathf.FloorToInt(distance) + " m";
             overBest.text = rec ? "NEW BEST!" : "BEST  " + Mathf.FloorToInt(best) + " m";
             overStats.text = "TOWNS " + town + "   RAIDERS " + kills + "   TOP CANNON LV" + maxLevel;
-            overTap.text = !hasCp ? "TAP TO ROLL AGAIN" : cpBoss ? "TAP TO RETRY THE WAR RIG" : "TAP TO GO ON FROM TOWN " + cpTown;
+            overTap.text = !hasCp ? "TAP TO ROLL AGAIN" : cpBoss ? "TAP TO RETRY THE OGRE CHIEF" : "TAP TO GO ON FROM TOWN " + cpTown;
             newRunBtn.gameObject.SetActive(hasCp);
             lastEvent = "over d=" + distance.ToString("0");
             sfx.Music(false);
@@ -623,8 +626,12 @@ namespace Fort
                 if (OverButton(pos)) { pressOnButton = true; buildPunch = 1f; }
                 else if (DeckPoint(pos, out var lp))
                 {
-                    pressTile = TileAt(lp);
-                    if (pressTile >= 0 && grid[pressTile] != null && botDrag?.tile != pressTile) { dragging = grid[pressTile]; dragPos = lp; sfx.Lift(); }
+                    pressTile = TileAt(lp, 0.62f);
+                    Enemy hitB = null; float bd = 1.3f;
+                    foreach (var be in enemies) { if (!be.boarded || be.kicked) continue; var bl = deckRoot.InverseTransformPoint(be.t.position); float dd = new Vector2(bl.x - lp.x, bl.z - lp.z).magnitude; if (dd < bd) { bd = dd; hitB = be; } }
+                    if (hitB != null) { PunchBoarder(hitB); pressTile = -1; }
+                    else if (pressTile >= 0 && grid[pressTile] != null && BoarderAt(pressTile) != null) { sfx.Denied(); Float(fortRoot.TransformPoint(TilePos(pressTile)) + Vector3.up * 2f, "TAP THE GOBLIN!", Color.white, 54f, 0.8f); pressTile = -1; }
+                    else if (pressTile >= 0 && grid[pressTile] != null && botDrag?.tile != pressTile) { dragging = grid[pressTile]; dragPos = lp; sfx.Lift(); }
                 }
             }
             if (down && dragging != null)
@@ -638,7 +645,7 @@ namespace Fort
                 else if (dragging != null)
                 {
                     int to = TileAt(dragPos, 0.62f);
-                    if (dragMoved && to >= 0 && to != dragging.tile) DropOn(dragging, to);
+                    if (dragMoved && to >= 0 && to != dragging.tile && BoarderAt(to) == null) DropOn(dragging, to);
                     else SnapBack(dragging);
                     dragging = null;
                 }
@@ -720,7 +727,7 @@ namespace Fort
             distance = cpDist; nextTownAt = cpNext; town = cpTown; scrap = cpScrap; bought = cpBought;
             hull = hullMax; hullShown = 1f; spawnT = 2f;
             StartGame();
-            if (cpBoss) Banner("WAR RIG AGAIN!", "Dodge the dynamite this time", 1.8f); else Banner("BACK AT TOWN " + cpTown, "Your cannons are waiting", 1.8f);
+            if (cpBoss) Banner("OGRE CHIEF AGAIN!", "Kick the goblins off this time", 1.8f); else Banner("BACK AT TOWN " + cpTown, "Your cannons are waiting", 1.8f);
             lastEvent = "continue " + cpTown;
         }
 
@@ -760,6 +767,11 @@ namespace Fort
 
         void BotUpdate(float dt)
         {
+            botPunchT -= dt;
+            if (botPunchT <= 0f)
+            {
+                foreach (var be in enemies) if (be.boarded && !be.kicked && be.jumpT >= 1f) { PunchBoarder(be); botPunchT = Mathf.Max(0.18f, botDelay * 0.35f); break; }
+            }
             if (botDrag != null) return;
             foreach (var b in bombs)
             {
@@ -781,7 +793,7 @@ namespace Fort
                 for (int b = 0; b < grid.Length; b++)
                 {
                     if (a == b || grid[b] == null) continue;
-                    if (grid[a].level == grid[b].level && grid[a].level < MaxLevel)
+                    if (grid[a].level == grid[b].level && grid[a].level < MaxLevel && BoarderAt(a) == null && BoarderAt(b) == null)
                     {
                         // drag the back one onto the front one
                         int from = a / Cols < b / Cols ? a : b, to = from == a ? b : a;
@@ -835,13 +847,12 @@ namespace Fort
             float hpScale = HpScale();
             float side = Random.value < 0.5f ? -1f : 1f;
             float r = Random.value;
-            if (r < 0.6f) e.pos = new Vector3(Random.Range(-7f, 7f), 0f, Random.Range(32f, 42f));
-            else e.pos = new Vector3(side * Random.Range(9f, 12f), 0f, Random.Range(10f, 24f));
+            e.pos = new Vector3(Random.Range(-6.5f, 6.5f), 0f, Random.Range(34f, 46f));
             switch (kind)
             {
-                case 1: e.maxHp = 9f * hpScale; e.speed = 3.2f; e.reward = 9 + Mathf.RoundToInt(hpScale * 2.5f); e.damage = 15; e.radius = 1.6f; break;
-                case 2: e.maxHp = 1.6f * hpScale; e.speed = 8.5f; e.reward = 3 + Mathf.RoundToInt(hpScale * 0.6f); e.damage = 5; e.radius = 0.8f; break;
-                default: e.maxHp = 3f * hpScale; e.speed = 5.8f; e.reward = 4 + Mathf.RoundToInt(hpScale * 0.9f); e.damage = 8; e.radius = 1.15f; break;
+                case 1: e.maxHp = 9f * hpScale; e.speed = 2.2f; e.reward = 9 + Mathf.RoundToInt(hpScale * 2.5f); e.damage = 15; e.radius = 1.4f; e.taps = 3; e.boardDps = 4.5f; break;
+                case 2: e.maxHp = 1.6f * hpScale; e.speed = 3.5f; e.reward = 3 + Mathf.RoundToInt(hpScale * 0.6f); e.damage = 5; e.radius = 0.8f; e.taps = 1; e.boardDps = 2f; break;
+                default: e.maxHp = 3f * hpScale; e.speed = 4.5f; e.reward = 4 + Mathf.RoundToInt(hpScale * 0.9f); e.damage = 8; e.radius = 0.9f; e.taps = 1; e.boardDps = 2.5f; break;
             }
             e.hp = e.maxHp; e.wob = Random.value * 10f;
             if (distance > 45f) e.bombs = kind == 2 ? 1 : kind == 1 ? 2 : (Random.value < 0.4f ? 1 : 0);
@@ -850,68 +861,61 @@ namespace Fort
             enemies.Add(e);
         }
 
+        Transform Limb(Transform parent, Vector3 pivot, Vector3 offset, Vector3 scale, Material m)
+        {
+            var p = new GameObject("Pivot").transform; p.SetParent(parent, false); p.localPosition = pivot;
+            MeshKit.Obj("L", p, MeshKit.Cylinder, m, offset, scale, true);
+            return p;
+        }
+
         void BuildEnemyVis(Enemy e)
         {
-            e.t = new GameObject(e.kind == 1 ? "Brute" : e.kind == 2 ? "Bike" : "Buggy").transform; e.t.SetParent(world, false);
-            e.vis = new GameObject("Vis").transform; e.vis.SetParent(e.t, false); e.vis.localScale = Vector3.one * 1.25f;
-            var wheels = new List<Transform>();
-            MeshKit.Obj("Shadow", e.t, MeshKit.Quad, shadowMat, new Vector3(0, 0.03f, 0), new Vector3(e.radius * 2.2f, e.radius * 2.6f, 1f)).transform.localRotation = Quaternion.Euler(90, 0, 0);
+            string nm = e.kind == 1 ? "Ogre" : e.kind == 2 ? "Bomber" : e.kind == 3 ? "OgreChief" : "Goblin";
+            e.t = new GameObject(nm).transform; e.t.SetParent(world, false);
+            e.vis = new GameObject("Vis").transform; e.vis.SetParent(e.t, false);
+            float sc = e.kind == 1 ? 1.9f : e.kind == 2 ? 1.15f : e.kind == 3 ? 3.0f : 1.25f;
+            e.vis.localScale = Vector3.one * sc; e.scale = sc;
+            Material skin = e.kind == 1 ? ogreSkin : e.kind == 3 ? chiefSkin : goblinSkin;
+            e.mat = new Material(skin); e.baseCol = e.mat.GetColor("_BaseColor");
+            Material cloth = e.kind == 2 ? scarfMat : e.kind == 3 ? darkMat : clothMat;
+            MeshKit.Obj("Shadow", e.t, MeshKit.Quad, shadowMat, new Vector3(0, 0.03f, 0), new Vector3(0.9f * sc, 0.9f * sc, 1f)).transform.localRotation = Quaternion.Euler(90, 0, 0);
+            e.legL = Limb(e.vis, new Vector3(-0.15f, 0.55f, 0), new Vector3(0, -0.27f, 0), new Vector3(0.17f, 0.28f, 0.17f), darkMat);
+            e.legR = Limb(e.vis, new Vector3(0.15f, 0.55f, 0), new Vector3(0, -0.27f, 0), new Vector3(0.17f, 0.28f, 0.17f), darkMat);
+            MeshKit.Obj("Torso", e.vis, MeshKit.Block, cloth, new Vector3(0, 0.86f, 0), new Vector3(0.52f, 0.6f, 0.36f), true);
+            MeshKit.Obj("Belly", e.vis, MeshKit.Sphere, e.mat, new Vector3(0, 0.8f, 0.12f), new Vector3(0.4f, 0.42f, 0.22f), true);
+            MeshKit.Obj("Belt", e.vis, MeshKit.Block, darkMat, new Vector3(0, 0.6f, 0), new Vector3(0.54f, 0.1f, 0.38f), true);
+            e.head = new GameObject("Head").transform; e.head.SetParent(e.vis, false); e.head.localPosition = new Vector3(0, 1.36f, 0);
+            MeshKit.Obj("Skull", e.head, MeshKit.Sphere, e.mat, Vector3.zero, new Vector3(0.5f, 0.46f, 0.48f), true);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                var ear = MeshKit.Obj("Ear", e.head, MeshKit.Sphere, e.mat, new Vector3(s * 0.3f, 0.06f, -0.02f), new Vector3(0.3f, 0.12f, 0.08f), true);
+                ear.transform.localRotation = Quaternion.Euler(0, 0, s * 20f);
+                MeshKit.Obj("Eye", e.head, MeshKit.Sphere, eyeMat, new Vector3(s * 0.11f, 0.05f, 0.2f), Vector3.one * 0.12f, false);
+                MeshKit.Obj("Pupil", e.head, MeshKit.Sphere, darkMat, new Vector3(s * 0.11f, 0.05f, 0.26f), Vector3.one * 0.06f, false);
+            }
+            MeshKit.Obj("Nose", e.head, MeshKit.Sphere, e.mat, new Vector3(0, -0.04f, 0.25f), new Vector3(0.12f, 0.1f, 0.14f), false);
+            if (e.kind == 3)
+                for (int k = 0; k < 5; k++) MeshKit.Obj("Crown", e.head, MeshKit.Sphere, levelMats[6], new Vector3(-0.2f + k * 0.1f, 0.26f, 0), Vector3.one * 0.1f, false);
+            else if (e.kind == 1) { MeshKit.Obj("Tusk", e.head, MeshKit.Sphere, eyeMat, new Vector3(-0.1f, -0.14f, 0.2f), new Vector3(0.05f, 0.12f, 0.05f), false); MeshKit.Obj("Tusk", e.head, MeshKit.Sphere, eyeMat, new Vector3(0.1f, -0.14f, 0.2f), new Vector3(0.05f, 0.12f, 0.05f), false); }
+            else MeshKit.Obj("Bandana", e.head, MeshKit.Block, scarfMat, new Vector3(0, 0.16f, 0), new Vector3(0.52f, 0.1f, 0.5f), false);
+            e.armL = Limb(e.vis, new Vector3(-0.34f, 1.12f, 0), new Vector3(0, -0.25f, 0), new Vector3(0.14f, 0.26f, 0.14f), e.mat);
+            e.armR = Limb(e.vis, new Vector3(0.34f, 1.12f, 0), new Vector3(0, -0.25f, 0), new Vector3(0.14f, 0.26f, 0.14f), e.mat);
             if (e.kind == 0)
             {
-                e.mat = new Material(raiderMat); e.baseCol = e.mat.GetColor("_BaseColor");
-                MeshKit.Obj("Body", e.vis, MeshKit.Block, e.mat, new Vector3(0, 0.55f, 0), new Vector3(1.3f, 0.45f, 1.9f), true);
-                MeshKit.Obj("Cage", e.vis, MeshKit.Block, darkMat, new Vector3(0, 0.95f, -0.2f), new Vector3(1.1f, 0.12f, 0.9f), true);
-                MeshKit.Obj("Head", e.vis, MeshKit.Sphere, headMat, new Vector3(0, 1.15f, -0.15f), Vector3.one * 0.42f, true);
-                MeshKit.Obj("Scarf", e.vis, MeshKit.Block, scarfMat, new Vector3(0, 1.08f, -0.15f), new Vector3(0.45f, 0.14f, 0.45f), true);
-                MeshKit.Obj("LampL", e.vis, MeshKit.Sphere, lampMat, new Vector3(-0.4f, 0.62f, 0.95f), Vector3.one * 0.2f, false);
-                MeshKit.Obj("LampR", e.vis, MeshKit.Sphere, lampMat, new Vector3(0.4f, 0.62f, 0.95f), Vector3.one * 0.2f, false);
-                MeshKit.Obj("Ram", e.vis, MeshKit.Block, spikeMat, new Vector3(0, 0.4f, 1.05f), new Vector3(1.2f, 0.25f, 0.2f), true);
-                for (int k = 0; k < 4; k++) wheels.Add(Wheel(e.vis, new Vector3(k % 2 == 0 ? -0.72f : 0.72f, 0.32f, k < 2 ? 0.6f : -0.6f), 0.64f));
+                var sp = MeshKit.Obj("Spear", e.armR, MeshKit.Cylinder, woodDark, new Vector3(0, -0.5f, 0.15f), new Vector3(0.05f, 0.55f, 0.05f), false);
+                sp.transform.localRotation = Quaternion.Euler(70, 0, 0);
+                MeshKit.Obj("Tip", e.armR, MeshKit.Sphere, spikeMat, new Vector3(0, -0.32f, 0.66f), new Vector3(0.08f, 0.08f, 0.18f), false);
             }
-            else if (e.kind == 3)
+            else if (e.kind == 1 || e.kind == 3)
             {
-                e.mat = new Material(bossMat); e.baseCol = e.mat.GetColor("_BaseColor");
-                MeshKit.Obj("Body", e.vis, MeshKit.Block, e.mat, new Vector3(0, 0.95f, -0.3f), new Vector3(2.4f, 1.2f, 3.2f), true);
-                MeshKit.Obj("Cab", e.vis, MeshKit.Block, e.mat, new Vector3(0, 1.85f, 0.6f), new Vector3(2.0f, 0.8f, 1.1f), true);
-                MeshKit.Obj("Window", e.vis, MeshKit.Block, lampMat, new Vector3(0, 1.9f, 1.16f), new Vector3(1.6f, 0.25f, 0.05f), false);
-                MeshKit.Obj("Plate", e.vis, MeshKit.Block, scarfMat, new Vector3(0, 1.05f, 1.35f), new Vector3(2.5f, 0.8f, 0.25f), true);
-                for (int k = 0; k < 5; k++) { var sp = MeshKit.Obj("Spike", e.vis, MeshKit.Cylinder, spikeMat, new Vector3(-1.0f + k * 0.5f, 1.05f, 1.75f), new Vector3(0.16f, 0.4f, 0.16f), true); sp.transform.localRotation = Quaternion.Euler(90, 0, 0); }
-                for (int s = -1; s <= 1; s += 2) MeshKit.Obj("Stack", e.vis, MeshKit.Cylinder, darkMat, new Vector3(s * 0.8f, 2.4f, -1.2f), new Vector3(0.3f, 0.7f, 0.3f), true);
-                MeshKit.Obj("Skull", e.vis, MeshKit.Sphere, headMat, new Vector3(0, 2.45f, 0.5f), Vector3.one * 0.6f, true);
-                MeshKit.Obj("Flag", e.vis, MeshKit.Cube, scarfMat, new Vector3(0.9f, 3.0f, -0.4f), new Vector3(0.8f, 0.5f, 0.04f), true);
-                for (int k = 0; k < 6; k++) wheels.Add(Wheel(e.vis, new Vector3(k % 2 == 0 ? -1.25f : 1.25f, 0.5f, 0.9f - (k / 2) * 1.05f), 1.0f));
+                MeshKit.Obj("Club", e.armR, MeshKit.Cylinder, woodMat, new Vector3(0, -0.6f, 0.1f), new Vector3(0.1f, 0.3f, 0.1f), false);
+                MeshKit.Obj("ClubHead", e.armR, MeshKit.Sphere, woodDark, new Vector3(0, -0.92f, 0.12f), new Vector3(0.24f, 0.3f, 0.24f), false);
             }
-            else if (e.kind == 1)
-            {
-                e.mat = new Material(bruteMat); e.baseCol = e.mat.GetColor("_BaseColor");
-                MeshKit.Obj("Body", e.vis, MeshKit.Block, e.mat, new Vector3(0, 0.95f, -0.2f), new Vector3(2.2f, 1.1f, 2.8f), true);
-                MeshKit.Obj("Cab", e.vis, MeshKit.Block, e.mat, new Vector3(0, 1.75f, 0.55f), new Vector3(1.8f, 0.7f, 1.0f), true);
-                MeshKit.Obj("Window", e.vis, MeshKit.Block, lampMat, new Vector3(0, 1.8f, 1.06f), new Vector3(1.4f, 0.25f, 0.05f), false);
-                MeshKit.Obj("Plate", e.vis, MeshKit.Block, scarfMat, new Vector3(0, 1.05f, 1.25f), new Vector3(2.3f, 0.7f, 0.25f), true);
-                for (int k = 0; k < 4; k++)
-                {
-                    var sp = MeshKit.Obj("Spike", e.vis, MeshKit.Cylinder, spikeMat, new Vector3(-0.8f + k * 0.53f, 1.05f, 1.6f), new Vector3(0.14f, 0.35f, 0.14f), true);
-                    sp.transform.localRotation = Quaternion.Euler(90, 0, 0);
-                }
-                MeshKit.Obj("Skull", e.vis, MeshKit.Sphere, headMat, new Vector3(0, 2.25f, 0.4f), Vector3.one * 0.5f, true);
-                for (int k = 0; k < 6; k++) wheels.Add(Wheel(e.vis, new Vector3(k % 2 == 0 ? -1.15f : 1.15f, 0.48f, 0.8f - (k / 2) * 0.95f), 0.96f));
-            }
-            else
-            {
-                e.mat = new Material(bikeMat); e.baseCol = e.mat.GetColor("_BaseColor");
-                MeshKit.Obj("Frame", e.vis, MeshKit.Block, e.mat, new Vector3(0, 0.55f, 0), new Vector3(0.38f, 0.35f, 1.4f), true);
-                MeshKit.Obj("Rider", e.vis, MeshKit.Block, darkMat, new Vector3(0, 0.95f, -0.15f), new Vector3(0.45f, 0.55f, 0.35f), true);
-                MeshKit.Obj("Head", e.vis, MeshKit.Sphere, headMat, new Vector3(0, 1.35f, -0.05f), Vector3.one * 0.36f, true);
-                MeshKit.Obj("Scarf", e.vis, MeshKit.Block, scarfMat, new Vector3(0, 1.25f, -0.1f), new Vector3(0.4f, 0.12f, 0.4f), true);
-                MeshKit.Obj("Lamp", e.vis, MeshKit.Sphere, lampMat, new Vector3(0, 0.75f, 0.72f), Vector3.one * 0.2f, false);
-                wheels.Add(Wheel(e.vis, new Vector3(0, 0.3f, 0.55f), 0.6f));
-                wheels.Add(Wheel(e.vis, new Vector3(0, 0.3f, -0.55f), 0.6f));
-            }
-            e.wheels = wheels.ToArray();
-            // hp bar
-            var bar = new GameObject("Hp").transform; bar.SetParent(e.t, false); bar.localPosition = new Vector3(0, e.kind == 1 ? 3.0f : 1.8f, 0);
+            else MeshKit.Obj("Dyn", e.armR, MeshKit.Cylinder, stickMat, new Vector3(0, -0.55f, 0.05f), new Vector3(0.1f, 0.12f, 0.1f), false);
+            e.wheels = new Transform[0];
+            var bar = new GameObject("Hp").transform; bar.SetParent(e.t, false); bar.localPosition = new Vector3(0, 1.9f * sc + 0.2f, 0);
             MeshKit.Obj("Bg", bar, MeshKit.Quad, hpBgMat, Vector3.zero, new Vector3(e.radius * 1.4f, 0.2f, 1f));
-            var fg = MeshKit.Obj("Fg", bar, MeshKit.Quad, hpFgMat, new Vector3(0, 0, -0.01f), new Vector3(e.radius * 1.3f, 0.12f, 1f));
+            MeshKit.Obj("Fg", bar, MeshKit.Quad, hpFgMat, new Vector3(0, 0, -0.01f), new Vector3(e.radius * 1.3f, 0.12f, 1f));
             bar.gameObject.SetActive(false);
             if (e.kind == 3) Destroy(bar.gameObject);
             e.t.position = e.pos;
@@ -937,36 +941,81 @@ namespace Fort
             {
                 var e = enemies[i];
                 e.age += dt;
+                if (e.kicked)
+                {
+                    e.kickVel += Vector3.up * -22f * dt;
+                    e.pos += e.kickVel * dt;
+                    e.t.position = e.pos;
+                    e.t.Rotate(new Vector3(400f, 0, 250f) * dt, Space.Self);
+                    if (e.age - e.kickT > 1.3f) { Destroy(e.t.gameObject); enemies.RemoveAt(i); }
+                    continue;
+                }
+                if (e.boarded)
+                {
+                    if (e.jumpT < 1f)
+                    {
+                        e.jumpT = Mathf.Min(1f, e.jumpT + dt / 0.45f);
+                        var p = Vector3.Lerp(e.jumpFrom, TilePos(e.tile) + new Vector3(0.35f, 0, -0.3f), e.jumpT) + Vector3.up * Mathf.Sin(e.jumpT * Mathf.PI) * 1.6f;
+                        e.t.localPosition = p;
+                        if (e.jumpT >= 1f) { sfx.Hit(); shake = Mathf.Max(shake, e.kind == 1 ? 0.35f : 0.15f); for (int k = 0; k < 8; k++) Emit(puffPs, e.t.position, new Vector3(Random.Range(-2f, 2f), 0.8f, Random.Range(-2f, 2f)), new Color(0.95f, 0.82f, 0.65f, 0.8f), 0.6f, 0.4f); }
+                    }
+                    else if (state == GameState.Play)
+                    {
+                        hull -= e.boardDps * dt;
+                        hullFlash = Mathf.Max(hullFlash, 0.25f);
+                        e.hitT -= dt;
+                        if (e.hitT <= 0f) { e.hitT = 0.7f; Emit(glowPs, e.t.position + Vector3.up * 0.8f, Random.insideUnitSphere * 3f, HDR("#ffd27a", 2f), 0.15f, 0.25f); sfx.Tick(); }
+                    }
+                    var cam2 = cam.transform.position; var look = cam2 - e.t.position; look.y = 0;
+                    e.t.rotation = Quaternion.LookRotation(look.sqrMagnitude > 0.01f ? look : Vector3.back);
+                    float sw = Mathf.Sin(e.age * 10f);
+                    e.armR.localRotation = Quaternion.Euler(-110f + sw * 50f, 0, 0);
+                    e.armL.localRotation = Quaternion.Euler(-60f - sw * 30f, 0, 0);
+                    e.legL.localRotation = e.legR.localRotation = Quaternion.identity;
+                    e.punch = Mathf.Max(0f, e.punch - dt * 5f);
+                    e.vis.localScale = new Vector3(1f + e.punch * 0.3f, 1f - e.punch * 0.3f, 1f + e.punch * 0.3f) * e.scale;
+                    e.vis.localPosition = new Vector3(0, Mathf.Abs(sw) * 0.05f, 0);
+                    continue;
+                }
                 if (state == GameState.Play || state == GameState.Over)
                 {
-                    if (e.kind == 3) { UpdateBossMove(e, dt); }
-                    else {
-                    var target = ClosestOnFort(e.pos);
-                    // aim for a spot on the hull, not the dead centre
-                    var to = target - e.pos; to.y = 0;
-                    float dist = to.magnitude;
-                    var want = dist > 0.01f ? to / dist * e.speed : Vector3.zero;
-                    // weave a little
-                    var perp = new Vector3(want.z, 0, -want.x).normalized;
-                    want += perp * Mathf.Sin(e.age * 2.2f + e.wob) * (e.kind == 2 ? 2.2f : 0.9f) * Mathf.Clamp01(dist / 8f);
-                    if (state == GameState.Over) want = new Vector3(0, 0, -speed);
-                    e.vel = Vector3.Lerp(e.vel, want, 1f - Mathf.Exp(-dt * 3f));
-                    e.pos += e.vel * dt;
-                    if (state == GameState.Play && dist < e.radius * 0.6f + 0.25f) { Ram(e); continue; }
-                    if (state == GameState.Play && e.bombs > 0 && dist < 15f && e.pos.z > -1f)
+                    if (e.kind == 3) UpdateBossMove(e, dt);
+                    else
                     {
-                        e.bombCd -= dt;
-                        if (e.bombCd <= 0f) { ThrowBomb(e.pos + Vector3.up * 1.6f); e.bombs--; e.bombCd = 1.4f; }
-                    }
+                        var target = new Vector3(Mathf.Clamp(e.pos.x, -2.6f, 2.6f), 0f, 4.7f);
+                        var to = target - e.pos; to.y = 0;
+                        float dist = to.magnitude;
+                        var d = dist > 0.01f ? to / dist : Vector3.back;
+                        // run on the ground toward the fort while the ground scrolls under everything at fort speed
+                        float disc = speed * speed * (d.z * d.z - 1f) + e.speed * e.speed;
+                        float s = disc >= 0f ? -speed * d.z + Mathf.Sqrt(disc) : speed * Mathf.Max(0f, -d.z);
+                        var vf = d * s;
+                        if (state == GameState.Over) vf = new Vector3(0, 0, -speed);
+                        e.vel = Vector3.Lerp(e.vel, vf, 1f - Mathf.Exp(-dt * 5f));
+                        e.pos += e.vel * dt;
+                        if (state == GameState.Play && (dist < 0.35f || (e.pos.z < 5.0f && Mathf.Abs(e.pos.x) < 3.2f))) { Board(e); continue; }
+                        if (state == GameState.Play && e.bombs > 0 && dist < 15f && e.pos.z > 3f)
+                        {
+                            e.bombCd -= dt;
+                            if (e.bombCd <= 0f) { ThrowBomb(e.pos + Vector3.up * 1.6f); e.bombs--; e.bombCd = 1.4f; e.throwT = 0.4f; }
+                        }
                     }
                 }
                 e.t.position = e.pos;
-                var fwd = e.vel.sqrMagnitude > 0.1f ? e.vel : Vector3.back;
-                e.t.rotation = Quaternion.Slerp(e.t.rotation, Quaternion.LookRotation(new Vector3(fwd.x, 0, fwd.z)), 1f - Mathf.Exp(-dt * 8f));
-                e.vis.localPosition = new Vector3(0, Mathf.Abs(Mathf.Sin(e.age * 13f + e.wob)) * 0.06f, 0); e.vis.localScale = Vector3.one * (e.kind == 3 ? 1.7f : 1.25f);
-                // the ground scrolls under them at fort speed
-                float spin = (speed + e.vel.magnitude) * dt * 120f;
-                foreach (var w in e.wheels) w.Rotate(Vector3.right, spin, Space.Self);
+                // face where they run on the ground (fort-frame velocity plus the ground scroll)
+                var g = e.vel + new Vector3(0, 0, speed); g.y = 0;
+                if (e.kind == 3) g = Vector3.back;
+                if (g.sqrMagnitude > 0.2f) e.t.rotation = Quaternion.Slerp(e.t.rotation, Quaternion.LookRotation(g), 1f - Mathf.Exp(-dt * 10f));
+                float runSp = e.kind == 3 ? 3f : Mathf.Max(2f, g.magnitude);
+                e.phase += dt * runSp * 2.6f / Mathf.Max(0.8f, e.scale * 0.6f);
+                float a = Mathf.Sin(e.phase);
+                e.legL.localRotation = Quaternion.Euler(a * 45f, 0, 0);
+                e.legR.localRotation = Quaternion.Euler(-a * 45f, 0, 0);
+                e.throwT = Mathf.Max(0f, e.throwT - dt);
+                e.armL.localRotation = Quaternion.Euler(-a * 35f, 0, 0);
+                e.armR.localRotation = e.throwT > 0f ? Quaternion.Euler(-160f, 0, 0) : Quaternion.Euler(a * 35f - (e.kind == 0 ? 30f : 0f), 0, 0);
+                e.vis.localPosition = new Vector3(0, Mathf.Abs(Mathf.Cos(e.phase)) * 0.12f * e.scale, 0);
+                e.vis.localScale = Vector3.one * e.scale;
                 if (e.flash > 0f) { e.flash -= dt * 6f; e.mat.SetColor("_BaseColor", Color.Lerp(e.baseCol, Color.white, Mathf.Clamp01(e.flash) * (e.kind == 3 ? 0.35f : 1f))); }
                 var bar = e.t.Find("Hp");
                 if (bar)
@@ -982,9 +1031,53 @@ namespace Fort
                         fg.localPosition = new Vector3(-e.radius * 1.3f * (1f - k) * 0.5f, 0, -0.01f);
                     }
                 }
-                if (Random.value < dt * 10f) Emit(dustPs, e.pos + new Vector3(Random.Range(-0.4f, 0.4f), 0.2f, 0), new Vector3(0, 0.5f, -speed * 0.6f), new Color(0.95f, 0.78f, 0.58f, 0.6f), Random.Range(0.5f, 1.0f), 0.8f);
+                if (Random.value < dt * 6f) Emit(dustPs, e.pos + new Vector3(Random.Range(-0.3f, 0.3f), 0.15f, 0), new Vector3(0, 0.4f, -speed * 0.6f), new Color(0.95f, 0.78f, 0.58f, 0.5f), Random.Range(0.4f, 0.8f) * Mathf.Min(2f, e.scale), 0.6f);
                 if (e.pos.z < -30f || Mathf.Abs(e.pos.x) > 40f) { Destroy(e.t.gameObject); enemies.RemoveAt(i); }
             }
+        }
+
+        Enemy BoarderAt(int tile) { foreach (var e in enemies) if (e.boarded && !e.kicked && e.tile == tile) return e; return null; }
+        public int BoardedCount() { int n = 0; foreach (var e in enemies) if (e.boarded && !e.kicked) n++; return n; }
+
+        void Board(Enemy e)
+        {
+            // pick a tile: a cannon in the front rows first, then any tile without a boarder
+            int best = -1; float bestScore = -1e9f;
+            for (int t = 0; t < grid.Length; t++)
+            {
+                if (BoarderAt(t) != null) continue;
+                var tp = TilePos(t);
+                float score = (grid[t] != null ? 6f : 0f) - Vector3.Distance(new Vector3(tp.x, 0, tp.z), new Vector3(e.pos.x, 0, 4.5f)) + Random.value * 1.5f;
+                if (score > bestScore) { bestScore = score; best = t; }
+            }
+            if (best < 0) { Ram(e); return; }
+            e.boarded = true; e.tile = best; e.jumpT = 0f;
+            e.t.SetParent(deckRoot, true);
+            e.jumpFrom = e.t.localPosition;
+            e.hitT = 0.5f;
+            if (boardHintsLeft > 0) boardHintsLeft--;
+            lastEvent = "board " + best;
+        }
+
+        public bool PunchBoarder(Enemy e)
+        {
+            if (e == null || !e.boarded || e.kicked) return false;
+            e.taps--; e.punch = 1f;
+            var wp = e.t.position + Vector3.up * 0.9f * e.scale;
+            for (int k = 0; k < 10; k++) Emit(glowPs, wp, Random.insideUnitSphere * 5f, HDR("#ffe680", 2.4f), 0.16f, 0.3f);
+            Ring(wp, 1.6f, 0.25f, new Color(1f, 1f, 1f, 0.9f));
+            sfx.Hit(); shake = Mathf.Max(shake, 0.12f);
+            if (e.taps > 0) { Float(wp + Vector3.up * 0.6f, "POW! " + e.taps + " MORE", Color.white, 54f, 0.6f); return true; }
+            Float(wp + Vector3.up * 0.6f, "KICKED OFF!  +" + e.reward, Hex("#ffe27a"), 58f, 0.9f);
+            e.kicked = true; e.boarded = false; e.kickT = e.age;
+            e.t.SetParent(world, true);
+            e.pos = e.t.position;
+            float side = e.pos.x >= 0f ? 1f : -1f;
+            e.kickVel = new Vector3(side * Random.Range(5f, 8f), Random.Range(8f, 10f), Random.Range(-4f, 2f));
+            scrap += e.reward; scrapPunch = 1f; kills++; kicks++;
+            sfx.Scrap(e.reward);
+            lastEvent = "kick " + e.tile;
+            return true;
         }
 
         void Ram(Enemy e)
@@ -1126,14 +1219,14 @@ namespace Fort
             enemies.Add(e); boss = e;
             bossBombT = 3.0f; bossShotT = 5f;
             if (!retry) { hasCp = true; cpBoss = true; cpDist = distance; cpNext = distance + 25f; cpDeck = DeckString(); cpScrap = scrap; cpBought = bought; cpTown = town; }
-            Banner("WAR RIG!", "Beat it to free town " + (town + 1), 2.2f);
+            Banner("OGRE CHIEF!", "Beat it to free town " + (town + 1), 2.2f);
             sfx.Hit(); shake = Mathf.Max(shake, 0.4f);
             lastEvent = "boss " + (town + 1);
         }
 
         void UpdateBossMove(Enemy e, float dt)
         {
-            var want = state == GameState.Over ? new Vector3(e.pos.x, 0, 60f) : new Vector3(Mathf.Sin(e.age * 0.55f) * 2.6f, 0f, 18f);
+            var want = state == GameState.Over ? new Vector3(e.pos.x, 0, 60f) : new Vector3(Mathf.Sin(e.age * 0.55f) * 2.6f, 0f, 16f);
             var to = want - e.pos;
             var v = Vector3.ClampMagnitude(to * 1.2f, e.speed);
             e.vel = Vector3.Lerp(e.vel, v, 1f - Mathf.Exp(-dt * 2f));
@@ -1183,7 +1276,7 @@ namespace Fort
             Enemy bestE = null; float bestD = range * range;
             foreach (var e in enemies)
             {
-                if (e.dead || e.hp <= 0f) continue;
+                if (e.dead || e.hp <= 0f || e.boarded || e.kicked) continue;
                 float d = (e.pos - from).sqrMagnitude;
                 // prefer the closest to the fort
                 float k = d - (e.pos.z < 6f ? 30f : 0f);
@@ -1217,7 +1310,8 @@ namespace Fort
                 c.barrelRoot.localPosition = new Vector3(0, 0.35f, 0.25f - c.kick * 0.25f);
 
                 if (state != GameState.Play || held || botHeld || c.drop < 1f) continue;
-                if (c.target == null || c.target.dead || (c.target.pos - c.root.position).sqrMagnitude > 26f * 26f) c.target = FindTarget(c.root.position, 24f);
+                if (BoarderAt(c.tile) != null) { c.turret.localRotation = Quaternion.Euler(0, Mathf.Sin(clock * 30f) * 12f, 0); continue; }
+                if (c.target == null || c.target.dead || c.target.boarded || c.target.kicked || (c.target.pos - c.root.position).sqrMagnitude > 26f * 26f) c.target = FindTarget(c.root.position, 24f);
                 if (c.target != null)
                 {
                     var dir = c.target.pos - c.root.position; dir.y = 0;
@@ -1273,7 +1367,7 @@ namespace Fort
                 if (Random.value < 0.6f) Emit(glowPs, s.t.position, Vector3.zero, HDR("#ffb050", 1.4f), 0.18f + s.level * 0.03f, 0.18f);
                 if (arrive || s.life > 1.5f)
                 {
-                    if (s.target != null && !s.target.dead) HitEnemy(s.target, s.dmg, s.level);
+                    if (s.target != null && !s.target.dead && !s.target.boarded && !s.target.kicked) HitEnemy(s.target, s.dmg, s.level);
                     s.t.gameObject.SetActive(false); shots.RemoveAt(i); shotPool.Enqueue(s);
                 }
             }
@@ -1468,7 +1562,7 @@ namespace Fort
             bossBar = bbar.gameObject;
             bossFill = UIKit.Img("BossFill", bbar.transform, UIKit.Rounded, Hex("#ff3b4e"), new Vector2(0f, 0.5f), new Vector2(12, 0), new Vector2(hullW, 30)).rectTransform;
             bossFill.pivot = new Vector2(0f, 0.5f);
-            UIKit.Text("BossLabel", bbar.transform, "WAR RIG", 30, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(hullW, 40));
+            UIKit.Text("BossLabel", bbar.transform, "OGRE CHIEF", 30, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(hullW, 40));
             bossBar.SetActive(false);
 
             buildImg = UIKit.Img("Build", hud.transform, UIKit.Rounded, Hex("#ff8a2a"), botC, new Vector2(0, 170), new Vector2(620, 170));
@@ -1488,7 +1582,7 @@ namespace Fort
             var t1 = UIKit.Text("Logo1", titleScreen.transform, "ROLLING", 180, Hex("#ffd84a"), topC, new Vector2(0, -250), new Vector2(1060, 210));
             var t2 = UIKit.Text("Logo2", titleScreen.transform, "FORT", 250, Hex("#ff7a3a"), topC, new Vector2(0, -460), new Vector2(1060, 260));
             t1.rectTransform.localRotation = Quaternion.Euler(0, 0, 3); t2.rectTransform.localRotation = Quaternion.Euler(0, 0, -3);
-            UIKit.Text("Sub", titleScreen.transform, "Merge cannons. Dodge dynamite. Free the towns.", 58, Color.white, topC, new Vector2(0, -640), new Vector2(1060, 80));
+            UIKit.Text("Sub", titleScreen.transform, "Merge cannons. Kick goblins off. Free the towns.", 58, Color.white, topC, new Vector2(0, -640), new Vector2(1060, 80));
             titleTap = UIKit.Text("Tap", titleScreen.transform, "TAP TO ROLL", 90, Color.white, botC, new Vector2(0, 330), new Vector2(1060, 120));
             titleBest = UIKit.Text("Best", titleScreen.transform, "", 46, Hex("#ffe27a"), botC, new Vector2(0, 225), new Vector2(1060, 70));
 
@@ -1537,7 +1631,7 @@ namespace Fort
             if (force || Cost != shownCost) { shownCost = Cost; buildText.text = "COST " + Cost; }
             float into = bossActive ? 1f : 1f - (nextTownAt - distance) / TownEvery;
             townFill.sizeDelta = new Vector2(townW * Mathf.Clamp01(into), 30);
-            townText.text = bossActive ? "BEAT THE WAR RIG!" : "TOWN " + (town + 1) + "  " + Mathf.CeilToInt(Mathf.Max(0f, nextTownAt - distance)) + " m";
+            townText.text = bossActive ? "BEAT THE OGRE CHIEF!" : "TOWN " + (town + 1) + "  " + Mathf.CeilToInt(Mathf.Max(0f, nextTownAt - distance)) + " m";
             if (bossBar != null) { bossBar.SetActive(bossActive && boss != null && state == GameState.Play); if (bossActive && boss != null) bossFill.sizeDelta = new Vector2(hullW * Mathf.Clamp01(boss.hp / boss.maxHp), 30); }
         }
 
@@ -1561,7 +1655,8 @@ namespace Fort
             if (state == GameState.Play)
             {
                 bool bombOnCannon = false; foreach (var bb in bombs) if (grid[bb.tile] != null) { bombOnCannon = true; break; }
-                if (bombOnCannon && bombHintsLeft > 0) hint = "DYNAMITE!  DRAG THAT CANNON OUT OF THE RED CIRCLE";
+                if (BoardedCount() > 0 && (boardHintsLeft > 0 || kicks < 3)) hint = "GOBLINS ON DECK!  TAP THEM TO KICK THEM OFF";
+                else if (bombOnCannon && bombHintsLeft > 0) hint = "DYNAMITE!  DRAG THAT CANNON OUT OF THE RED CIRCLE";
                 else if (guideA != null) hint = "DRAG  " + guideA.level + "  ONTO  " + guideA.level + "  =  ONE LV " + (guideA.level + 1) + " CANNON, x" + (Dmg[guideA.level + 1] / Dmg[guideA.level]).ToString("0.#") + " POWER";
                 else if (bought == 0 && scrap >= Cost) hint = "TAP  BUILD CANNON";
                 else if (FreeTile() < 0) hint = "DECK FULL: MERGE TWINS TO MAKE ROOM";
@@ -1605,7 +1700,7 @@ namespace Fort
         {
             var lv = new System.Text.StringBuilder();
             for (int i = 0; i < grid.Length; i++) lv.Append(grid[i] == null ? "." : grid[i].level.ToString());
-            return "state=" + state + " d=" + distance.ToString("0") + " hull=" + hull.ToString("0") + " scrap=" + scrap + " cost=" + Cost + " deck=" + lv + " enemies=" + enemies.Count + " kills=" + kills + " merges=" + merges + " town=" + town + " maxLv=" + maxLevel + " bombs=" + bombs.Count + " dodges=" + dodges + " hits=" + bombHits + " boss=" + (boss != null ? boss.hp.ToString("0") + "/" + boss.maxHp.ToString("0") : "-") + " last='" + lastEvent + "' fps=" + (1f / Mathf.Max(0.0001f, Time.smoothDeltaTime)).ToString("0");
+            return "state=" + state + " d=" + distance.ToString("0") + " hull=" + hull.ToString("0") + " scrap=" + scrap + " cost=" + Cost + " deck=" + lv + " enemies=" + enemies.Count + " kills=" + kills + " merges=" + merges + " town=" + town + " maxLv=" + maxLevel + " boarded=" + BoardedCount() + " kicks=" + kicks + " bombs=" + bombs.Count + " dodges=" + dodges + " hits=" + bombHits + " boss=" + (boss != null ? boss.hp.ToString("0") + "/" + boss.maxHp.ToString("0") : "-") + " last='" + lastEvent + "' fps=" + (1f / Mathf.Max(0.0001f, Time.smoothDeltaTime)).ToString("0");
         }
 
         public void TestMerge(int from, int to) { if (grid[from] != null && grid[to] != null) DropOn(grid[from], to); }
