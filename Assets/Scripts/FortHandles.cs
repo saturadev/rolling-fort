@@ -42,6 +42,9 @@ namespace Fort
         [SaturaHandle("Continues from the last town checkpoint")]
         public static string Continue() { G.ContinueFromCheckpoint(); return State(); }
 
+        [SaturaHandle("Jumps to town t (0-based) and wave w (3 = ogre chief)")]
+        public static string SetWave(int t, int w) { G.SetWave(t, w); return State(); }
+
         [SaturaHandle("Sets hull")]
         public static string Hull(float h) { G.hull = h; return State(); }
 

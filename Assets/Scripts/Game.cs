@@ -14,10 +14,10 @@ namespace Fort
 
     public class Cannon
     {
-        public int level, tile;
+        public int level, tile, type;
         public Transform root, turret, barrelRoot, vis, badge; public TextMeshPro badgeText; public SpriteRenderer badgeDisc;
         public Transform[] barrels;
-        public float cd, kick, pop, drop = 1f;
+        public float cd, kick, pop, drop = 1f, retarget;
         public Enemy target;
     }
 
@@ -28,7 +28,7 @@ namespace Fort
         public Transform[] wheels;
         public Vector3 pos, vel;
         public float hp, maxHp, speed, flash, wob, age;
-        public int reward, damage, bombs, taps, tile = -1; public float bombCd, scale = 1f, jumpT, kickT, punch, hitT, boardDps, phase, throwT;
+        public int reward, damage, bombs, taps, tile = -1; public float hitFloatT; public float bombCd, scale = 1f, jumpT, kickT, punch, hitT, boardDps, phase, throwT;
         public bool boarded, kicked; public Vector3 jumpFrom, kickVel; public Transform legL, legR, armL, armR, head;
         public bool dead;
         public Material mat; public Color baseCol;
@@ -42,7 +42,7 @@ namespace Fort
 
     public class Shot
     {
-        public Transform t; public Enemy target; public Vector3 pos, lastTargetPos; public float dmg, life; public int level;
+        public Transform t; public Enemy target; public Vector3 pos, lastTargetPos; public float dmg, life; public int level, type; public MeshRenderer mr;
     }
 
     public class Prop { public Transform t; public float speedMul = 1f; }
@@ -62,14 +62,30 @@ namespace Fort
         public static float simSpeed = 1f;
         public const float Tile = 1.6f, DeckY = 1.32f, RoadLen = 140f, TownEvery = 220f;
         public const int Cols = 3, Rows = 4, MaxLevel = 7;
-        public static readonly float[] Dmg = { 0, 1f, 2.6f, 6.5f, 16f, 40f, 100f, 250f };
+        public static readonly float[] Dmg = { 0, 1f, 2.4f, 5.76f, 13.8f, 33.2f, 79.6f, 191f };
+        public static readonly string[] WName = { "CANNON", "GATLING", "CROSSBOW" };
+        public static readonly string[] WVs = { "vs OGRES", "vs GOBLINS", "vs BATS" };
+        public static readonly Color[] WCol = { Hex("#ff7a2a"), Hex("#3fa9ff"), Hex("#45d46a") };
+        static readonly float[] WBase = { 3f, 0.45f, 1.6f };
+        static readonly float[] WRate = { 0.85f, 0.17f, 0.6f };
+        static readonly float[] WSpeed = { 26f, 48f, 52f };
+        // damage multiplier [weapon, enemy kind]: goblin, ogre, bat, ogre chief
+        static readonly float[,] Eff = { { 0.6f, 2.5f, 0f, 2.5f }, { 2.0f, 0.25f, 1.0f, 0.25f }, { 1.0f, 0.6f, 3.0f, 0.6f } };
+        public static float WDmg(int type, int level) => WBase[type] * Mathf.Pow(2.4f, level - 1);
+        public const int WavesPerTown = 3;
+        public int wave; readonly List<int> waveQueue = new List<int>(); float waveSpawnT, breakT, minionT; bool inBreak; int waveTotal, minionK;
+        float dropT; public float dropEvery = 4f; int crafted, cpWave;
+        RectTransform[] cardRt = new RectTransform[3]; Image[] cardImg = new Image[3]; TextMeshProUGUI[] cardCost = new TextMeshProUGUI[3]; float[] cardPunch = new float[3];
+        RectTransform dropFill; TextMeshProUGUI incomingText; GameObject incomingGo; int pressCard = -1;
+        Material[] typeMats, shotMats; Material batMat, batEye, wingMat;
+        public int CraftCost => 8 + crafted * 3;
 
         public GameState state;
         public float distance, speed = 7f, hull = 100f, hullMax = 100f, best;
         public int scrap, bought, kills, merges, town, maxLevel = 1;
         public bool bot; public float botDelay = 0.45f; float botPunchT;
         public string lastEvent = "";
-        public int Cost => 6 + bought * 3;
+        public int Cost => CraftCost;
 
         public Camera cam;
         Transform world, fortRoot, fortVis, deckRoot, flagT;
@@ -96,7 +112,7 @@ namespace Fort
         Vector3 camBase, camLook;
 
         // input / drag
-        bool pointerWasDown; Vector2 pressPos, lastPointer; int pressTile = -1; Cannon dragging; Vector3 dragPos; bool dragMoved; bool pressOnButton;
+        bool pointerWasDown; Vector2 pressPos, lastPointer; Vector3 dragRaw; int pressTile = -1; Cannon dragging; Vector3 dragPos; bool dragMoved; bool pressOnButton;
         // bot
         float botT; Cannon botDrag; int botFrom, botTo; float botDragT; Vector3 botStart;
 
@@ -183,6 +199,11 @@ namespace Fort
             hpFgMat = Fx("HpFg", Hex("#ff4e5e"), 0f, false, false);
             skyMat = new Material(skyShader) { name = "Sky" };
             badgeMat = Fx("Badge", Color.white, 1f, false, false);
+            typeMats = new Material[3]; shotMats = new Material[3];
+            for (int i = 0; i < 3; i++) { typeMats[i] = Lit("Weapon" + i, WCol[i], 0.5f, 0.15f); shotMats[i] = Fx("Shot" + i, new Color(WCol[i].r * 2.2f, WCol[i].g * 2.2f, WCol[i].b * 2.2f, 1f), 1f, true, false); }
+            shotMats[1] = Fx("Shot1", HDR("#fff2a0", 2.4f), 1f, true, false);
+            batMat = Lit("Bat", Hex("#4a2a6a"), 0.4f); wingMat = Lit("Wing", Hex("#6a3a8a"), 0.3f);
+            batEye = Lit("BatEye", Hex("#ff3030"), 0.8f); batEye.EnableKeyword("_EMISSION"); batEye.SetColor("_EmissionColor", HDR("#ff2020", 2.5f));
             bombRingMat = Fx("BombRing", Hex("#ff2a2a"), 2f, false, false);
             bombFillMat = Fx("BombFill", new Color(1f, 0.15f, 0.1f, 0.45f), 1f, false, false);
             stickMat = Lit("Dynamite", Hex("#e8282e"), 0.4f);
@@ -421,10 +442,10 @@ namespace Fort
 
         static float CannonScale(int l) => 1.0f + l * 0.07f;
 
-        Cannon MakeCannon(int level, int tile)
+        Cannon MakeCannon(int type, int level, int tile)
         {
-            var c = new Cannon { level = level, tile = tile };
-            c.root = new GameObject("Cannon").transform; c.root.SetParent(deckRoot, false);
+            var c = new Cannon { type = type, level = level, tile = tile };
+            c.root = new GameObject(WName[type]).transform; c.root.SetParent(deckRoot, false);
             c.root.localPosition = TilePos(tile);
             BuildCannonVis(c);
             return c;
@@ -433,37 +454,65 @@ namespace Fort
         void BuildCannonVis(Cannon c)
         {
             if (c.vis) Destroy(c.vis.gameObject);
-            int l = c.level;
+            int l = c.level, ty = c.type;
             float s = CannonScale(l);
             c.vis = new GameObject("Vis").transform; c.vis.SetParent(c.root, false);
             c.vis.localScale = Vector3.one * s;
             MeshKit.Obj("Base", c.vis, MeshKit.Cylinder, darkMat, new Vector3(0, 0.12f, 0), new Vector3(1.05f, 0.12f, 1.05f), true);
             c.turret = new GameObject("Turret").transform; c.turret.SetParent(c.vis, false); c.turret.localPosition = new Vector3(0, 0.25f, 0);
-            var mat = levelMats[Mathf.Clamp(l, 1, MaxLevel)];
-            MeshKit.Obj("Body", c.turret, MeshKit.Block, mat, new Vector3(0, 0.3f, -0.05f), new Vector3(0.85f, 0.55f, 0.9f), true);
-            MeshKit.Obj("Dome", c.turret, MeshKit.Sphere, mat, new Vector3(0, 0.55f, -0.12f), new Vector3(0.62f, 0.42f, 0.62f), true);
-            if (l >= 3) MeshKit.Obj("Band", c.turret, MeshKit.Block, ironMat, new Vector3(0, 0.3f, -0.05f), new Vector3(0.9f, 0.14f, 0.95f), true);
-            if (l >= 5) for (int k = -1; k <= 1; k += 2) MeshKit.Obj("Fin", c.turret, MeshKit.Block, ironMat, new Vector3(k * 0.48f, 0.42f, -0.25f), new Vector3(0.12f, 0.45f, 0.5f), true);
-            if (l >= 6) MeshKit.Obj("Crown", c.turret, MeshKit.Sphere, levelMats[6], new Vector3(0, 0.82f, -0.12f), new Vector3(0.25f, 0.25f, 0.25f), true);
+            var mat = typeMats[ty];
             c.barrelRoot = new GameObject("Barrels").transform; c.barrelRoot.SetParent(c.turret, false); c.barrelRoot.localPosition = new Vector3(0, 0.35f, 0.25f);
-            int n = l <= 2 ? 1 : l <= 4 ? 2 : 3;
-            c.barrels = new Transform[n];
-            float spread = n == 1 ? 0f : n == 2 ? 0.26f : 0.25f;
-            for (int k = 0; k < n; k++)
+            if (ty == 0)
             {
-                float x = n == 1 ? 0 : (k - (n - 1) * 0.5f) * spread * 1.1f;
-                var b = new GameObject("Barrel").transform; b.SetParent(c.barrelRoot, false); b.localPosition = new Vector3(x, n == 3 && k == 1 ? 0.12f : 0f, 0);
-                float len = 0.55f + l * 0.05f, rad = 0.2f + l * 0.015f;
-                var tube = MeshKit.Obj("Tube", b, MeshKit.Cylinder, darkMat, new Vector3(0, 0, len * 0.5f), new Vector3(rad, len * 0.5f, rad), true);
-                tube.transform.localRotation = Quaternion.Euler(90, 0, 0);
-                var muzzle = MeshKit.Obj("Muzzle", b, MeshKit.Cylinder, ironMat, new Vector3(0, 0, len), new Vector3(rad * 1.35f, 0.07f, rad * 1.35f), true);
-                muzzle.transform.localRotation = Quaternion.Euler(90, 0, 0);
-                c.barrels[k] = b;
+                MeshKit.Obj("Body", c.turret, MeshKit.Block, mat, new Vector3(0, 0.3f, -0.05f), new Vector3(0.85f, 0.55f, 0.9f), true);
+                MeshKit.Obj("Dome", c.turret, MeshKit.Sphere, mat, new Vector3(0, 0.55f, -0.12f), new Vector3(0.62f, 0.42f, 0.62f), true);
+                int n = l <= 2 ? 1 : l <= 4 ? 2 : 3;
+                c.barrels = new Transform[n];
+                for (int k = 0; k < n; k++)
+                {
+                    float x = n == 1 ? 0 : (k - (n - 1) * 0.5f) * 0.3f;
+                    var b = new GameObject("Barrel").transform; b.SetParent(c.barrelRoot, false); b.localPosition = new Vector3(x, n == 3 && k == 1 ? 0.12f : 0f, 0);
+                    float len = 0.55f + l * 0.05f, rad = 0.24f + l * 0.015f;
+                    MeshKit.Obj("Tube", b, MeshKit.Cylinder, darkMat, new Vector3(0, 0, len * 0.5f), new Vector3(rad, len * 0.5f, rad), true).transform.localRotation = Quaternion.Euler(90, 0, 0);
+                    MeshKit.Obj("Muzzle", b, MeshKit.Cylinder, ironMat, new Vector3(0, 0, len), new Vector3(rad * 1.35f, 0.07f, rad * 1.35f), true).transform.localRotation = Quaternion.Euler(90, 0, 0);
+                    c.barrels[k] = b;
+                }
             }
+            else if (ty == 1)
+            {
+                MeshKit.Obj("Body", c.turret, MeshKit.Block, mat, new Vector3(0, 0.28f, -0.1f), new Vector3(0.75f, 0.45f, 0.75f), true);
+                MeshKit.Obj("Drum", c.turret, MeshKit.Cylinder, ironMat, new Vector3(0, 0.35f, 0.15f), new Vector3(0.42f, 0.12f, 0.42f), true).transform.localRotation = Quaternion.Euler(90, 0, 0);
+                int n = l <= 2 ? 4 : l <= 4 ? 6 : 8;
+                c.barrels = new Transform[1];
+                var spin = new GameObject("Spin").transform; spin.SetParent(c.barrelRoot, false);
+                for (int k = 0; k < n; k++)
+                {
+                    float a = k * Mathf.PI * 2f / n;
+                    var p = new Vector3(Mathf.Cos(a) * 0.14f, Mathf.Sin(a) * 0.14f, 0);
+                    MeshKit.Obj("Tube", spin, MeshKit.Cylinder, darkMat, p + new Vector3(0, 0, 0.42f + l * 0.03f), new Vector3(0.07f, 0.42f + l * 0.03f, 0.07f), true).transform.localRotation = Quaternion.Euler(90, 0, 0);
+                }
+                c.barrels[0] = spin;
+            }
+            else
+            {
+                MeshKit.Obj("Body", c.turret, MeshKit.Block, mat, new Vector3(0, 0.25f, -0.15f), new Vector3(0.6f, 0.4f, 0.8f), true);
+                int n = l <= 2 ? 1 : l <= 4 ? 2 : 3;
+                c.barrels = new Transform[n];
+                for (int k = 0; k < n; k++)
+                {
+                    var b = new GameObject("Bow").transform; b.SetParent(c.barrelRoot, false); b.localPosition = new Vector3(0, k * 0.2f, 0);
+                    MeshKit.Obj("Rail", b, MeshKit.Block, woodDark, new Vector3(0, 0, 0.25f), new Vector3(0.12f, 0.1f, 0.9f), true);
+                    var arm = MeshKit.Obj("Arm", b, MeshKit.Block, mat, new Vector3(0, 0.02f, 0.55f), new Vector3(1.2f + l * 0.06f, 0.08f, 0.12f), true);
+                    MeshKit.Obj("Bolt", b, MeshKit.Cylinder, spikeMat, new Vector3(0, 0.08f, 0.4f), new Vector3(0.05f, 0.35f, 0.05f), false).transform.localRotation = Quaternion.Euler(90, 0, 0);
+                    c.barrels[k] = b;
+                }
+            }
+            if (l >= 3) MeshKit.Obj("Band", c.turret, MeshKit.Block, ironMat, new Vector3(0, 0.3f, -0.05f), new Vector3(0.9f, 0.12f, 0.95f), true);
+            if (l >= 5) for (int k = -1; k <= 1; k += 2) MeshKit.Obj("Fin", c.turret, MeshKit.Block, levelMats[6], new Vector3(k * 0.48f, 0.42f, -0.25f), new Vector3(0.12f, 0.45f, 0.5f), true);
             if (c.badge) Destroy(c.badge.gameObject);
             c.badge = new GameObject("Badge").transform; c.badge.SetParent(c.root, false); c.badge.localPosition = new Vector3(0, 1.3f + l * 0.07f, -0.45f);
             var disc = MeshKit.Obj("Disc", c.badge, MeshKit.Quad, badgeMat, Vector3.zero, Vector3.one * 0.8f);
-            var mpb = new MaterialPropertyBlock(); mpb.SetColor("_Color", Color.Lerp(LevelCols[Mathf.Clamp(l, 1, MaxLevel)], Color.black, 0.15f)); disc.GetComponent<MeshRenderer>().SetPropertyBlock(mpb);
+            var mpb = new MaterialPropertyBlock(); mpb.SetColor("_Color", Color.Lerp(WCol[ty], Color.black, 0.2f)); disc.GetComponent<MeshRenderer>().SetPropertyBlock(mpb);
             var ring = MeshKit.Obj("Edge", c.badge, MeshKit.Quad, badgeMat, new Vector3(0, 0, 0.01f), Vector3.one * 0.95f);
             var mpb2 = new MaterialPropertyBlock(); mpb2.SetColor("_Color", new Color(0.18f, 0.08f, 0.04f, 0.95f)); ring.GetComponent<MeshRenderer>().SetPropertyBlock(mpb2);
             var tgo = new GameObject("Num"); tgo.transform.SetParent(c.badge, false); tgo.transform.localPosition = new Vector3(0, 0.02f, -0.02f);
@@ -483,10 +532,12 @@ namespace Fort
             foreach (var s in shots) { s.t.gameObject.SetActive(false); shotPool.Enqueue(s); }
             shots.Clear();
             for (int i = 0; i < grid.Length; i++) { if (grid[i] != null) Destroy(grid[i].root.gameObject); grid[i] = null; }
-            distance = 0f; hull = hullMax; scrap = 20; bought = 0; kills = 0; merges = 0; town = 0; maxLevel = 1;
+            distance = 0f; hull = hullMax; scrap = 16; bought = 0; crafted = 0; kills = 0; merges = 0; town = 0; maxLevel = 1;
             nextTownAt = TownEvery; spawnT = 0.8f; hullShown = 1f;
             dragging = null; botDrag = null; hasCp = false; ClearBombs(); bossActive = false; boss = null; bossHpFor = 0f; bombHintsLeft = 3; boardHintsLeft = 3; kicks = 0; dodges = 0; bombHits = 0;
-            var c = MakeCannon(1, 7); grid[7] = c;
+            wave = 0; waveQueue.Clear(); inBreak = true; breakT = 2.2f; dropT = 2.5f;
+            grid[10] = MakeCannon(1, 1, 10);
+            grid[9] = MakeCannon(0, 1, 9);
             UpdateHud(true);
         }
 
@@ -495,7 +546,7 @@ namespace Fort
             state = GameState.Play; stateT = 0f;
             titleScreen.SetActive(false); overScreen.SetActive(false); hud.SetActive(true);
             sfx.StartJingle(); sfx.Music(true);
-            Banner("ROLL OUT!", "Reach the town and beat its ogre chief", 1.8f);
+            Banner("ROLL OUT!", "Free weapon crates drop on your deck", 1.8f);
         }
 
         void ShowTitle()
@@ -556,7 +607,7 @@ namespace Fort
                     if (bot) BotUpdate(dt);
                     UpdateBotDrag(dt);
                     SpawnUpdate(dt);
-                    if (!bossActive && distance >= nextTownAt) StartBoss();
+                    DropUpdate(dt);
                     UpdateBoss(dt);
                     UpdateBombs(dt);
                     if (hull <= 0f) GameOver();
@@ -615,46 +666,58 @@ namespace Fort
             return r * Cols + c;
         }
 
-        bool OverButton(Vector2 screen) => buildBtn != null && RectTransformUtility.RectangleContainsScreenPoint(buildBtn, screen, null);
+        bool OverButton(Vector2 screen) => CardAt(screen) >= 0;
+        int CardAt(Vector2 screen)
+        {
+            for (int i = 0; i < 3; i++) if (cardRt[i] != null && RectTransformUtility.RectangleContainsScreenPoint(cardRt[i], screen, null)) return i;
+            return -1;
+        }
 
         void HandleInput(bool down, bool pressed, bool released, Vector2 pos)
         {
             if (bot) return;
             if (pressed)
             {
-                pressPos = pos; dragMoved = false; pressTile = -1; pressOnButton = false;
-                if (OverButton(pos)) { pressOnButton = true; buildPunch = 1f; }
+                pressPos = pos; dragMoved = false; pressTile = -1; pressOnButton = false; pressCard = CardAt(pos);
+                if (pressCard >= 0) { pressOnButton = true; cardPunch[pressCard] = 1f; }
                 else if (DeckPoint(pos, out var lp))
                 {
                     pressTile = TileAt(lp, 0.62f);
-                    Enemy hitB = null; float bd = 1.3f;
-                    foreach (var be in enemies) { if (!be.boarded || be.kicked) continue; var bl = deckRoot.InverseTransformPoint(be.t.position); float dd = new Vector2(bl.x - lp.x, bl.z - lp.z).magnitude; if (dd < bd) { bd = dd; hitB = be; } }
-                    if (hitB != null) { PunchBoarder(hitB); pressTile = -1; }
-                    else if (pressTile >= 0 && grid[pressTile] != null && BoarderAt(pressTile) != null) { sfx.Denied(); Float(fortRoot.TransformPoint(TilePos(pressTile)) + Vector3.up * 2f, "TAP THE GOBLIN!", Color.white, 54f, 0.8f); pressTile = -1; }
-                    else if (pressTile >= 0 && grid[pressTile] != null && botDrag?.tile != pressTile) { dragging = grid[pressTile]; dragPos = lp; sfx.Lift(); }
+                    if (pressTile >= 0 && grid[pressTile] != null && botDrag?.tile != pressTile && grid[pressTile].drop >= 1f) { dragging = grid[pressTile]; dragPos = lp; sfx.Lift(); }
                 }
             }
             if (down && dragging != null)
             {
                 if ((pos - pressPos).magnitude > Screen.height * 0.012f) dragMoved = true;
-                if (DeckPoint(pos, out var lp)) dragPos = new Vector3(Mathf.Clamp(lp.x, -2.6f, 2.6f), DeckY, Mathf.Clamp(lp.z, -3.4f, 3.4f));
+                if (DeckPoint(pos, out var lp)) { dragRaw = lp; dragPos = new Vector3(Mathf.Clamp(lp.x, -3.4f, 3.4f), DeckY, Mathf.Clamp(lp.z, -4.2f, 4.4f)); }
             }
             if (released)
             {
-                if (pressOnButton) { if (OverButton(pos)) BuyAny(); pressOnButton = false; }
+                if (pressOnButton) { if (CardAt(pos) == pressCard) Craft(pressCard); pressOnButton = false; pressCard = -1; }
                 else if (dragging != null)
                 {
                     int to = TileAt(dragPos, 0.62f);
-                    if (dragMoved && to >= 0 && to != dragging.tile && BoarderAt(to) == null) DropOn(dragging, to);
+                    if (dragMoved && (Mathf.Abs(dragRaw.x) > 3.0f || dragRaw.z < -3.9f || dragRaw.z > 4.3f)) Recycle(dragging);
+                    else if (dragMoved && to >= 0 && to != dragging.tile) DropOn(dragging, to);
                     else SnapBack(dragging);
                     dragging = null;
                 }
-                else if (pressTile >= 0 && grid[pressTile] == null && DeckPoint(pos, out var lp2) && TileAt(lp2) == pressTile)
-                {
-                    Buy(pressTile);
-                }
                 pressTile = -1;
             }
+        }
+
+        public void Recycle(Cannon c)
+        {
+            if (c == null || grid[c.tile] != c) return;
+            int value = 3 + 4 * (c.level - 1) * c.level / 2 + c.level * 2;
+            grid[c.tile] = null;
+            var wp = c.root.position;
+            Destroy(c.root.gameObject);
+            scrap += value; scrapPunch = 1f;
+            for (int k = 0; k < 14; k++) Emit(glowPs, wp + Vector3.up * 0.6f, Random.insideUnitSphere * 4f + Vector3.up * 2f, HDR("#ffd84a", 2f), 0.15f, 0.5f);
+            Float(wp + Vector3.up * 1.8f, "RECYCLED  +" + value, Hex("#ffe27a"), 54f, 0.9f);
+            sfx.Scrap(value);
+            lastEvent = "recycle " + WName[c.type] + c.level;
         }
 
         void SnapBack(Cannon c) { c.root.localPosition = TilePos(c.tile); c.pop = 0.5f; }
@@ -666,24 +729,30 @@ namespace Fort
             {
                 grid[c.tile] = null; c.tile = to; grid[to] = c; c.root.localPosition = TilePos(to); c.pop = 0.6f; sfx.Buy();
             }
-            else if (other.level == c.level && c.level < MaxLevel)
+            else if (other.level == c.level && other.type == c.type && c.level < MaxLevel)
             {
                 grid[c.tile] = null; Destroy(c.root.gameObject);
                 other.level++; merges++;
                 BuildCannonVis(other); other.pop = 1.4f;
                 maxLevel = Mathf.Max(maxLevel, other.level);
                 var wp = other.root.position + Vector3.up * 0.6f;
-                Ring(wp, 3.2f, 0.45f, HDR(ColorUtility.ToHtmlStringRGB(LevelCols[other.level]), 2f));
-                for (int k = 0; k < 26; k++) Emit(glowPs, wp, Random.insideUnitSphere * 5f + Vector3.up * 3f, Color.Lerp(LevelCols[other.level] * 2f, Color.white * 2f, Random.value * 0.5f), Random.Range(0.1f, 0.22f), Random.Range(0.4f, 0.8f));
-                Float(wp + Vector3.up * 1.2f, "LV " + other.level + "!", LevelCols[other.level], 84f, 1.2f);
-                Float(wp + Vector3.up * 0.2f, "POWER x" + (Dmg[other.level] / Dmg[other.level - 1]).ToString("0.#"), Color.white, 52f, 1.2f);
+                var col = WCol[other.type];
+                Ring(wp, 3.2f, 0.45f, new Color(col.r * 2f, col.g * 2f, col.b * 2f, 1f));
+                for (int k = 0; k < 26; k++) Emit(glowPs, wp, Random.insideUnitSphere * 5f + Vector3.up * 3f, Color.Lerp(col * 2f, Color.white * 2f, Random.value * 0.5f), Random.Range(0.1f, 0.22f), Random.Range(0.4f, 0.8f));
+                Float(wp + Vector3.up * 1.2f, WName[other.type] + " " + other.level + "!", col, 76f, 1.2f);
+                Float(wp + Vector3.up * 0.2f, "POWER x2.4", Color.white, 50f, 1.2f);
                 sfx.Merge(other.level); shake = Mathf.Max(shake, 0.25f);
                 lastEvent = "merge to " + other.level;
-                if (!hintDone && merges >= 1) hintDone = true;
+            }
+            else if (other.level == c.level && other.type != c.type)
+            {
+                Float(other.root.position + Vector3.up * 2f, "ONLY THE SAME WEAPON MERGES", Color.white, 46f, 1.0f);
+                int from = c.tile;
+                grid[from] = other; other.tile = from; other.root.localPosition = TilePos(from); other.pop = 0.5f;
+                grid[to] = c; c.tile = to; c.root.localPosition = TilePos(to); c.pop = 0.5f; sfx.Buy();
             }
             else
             {
-                // swap
                 int from = c.tile;
                 grid[from] = other; other.tile = from; other.root.localPosition = TilePos(from); other.pop = 0.5f;
                 grid[to] = c; c.tile = to; c.root.localPosition = TilePos(to); c.pop = 0.5f; sfx.Buy();
@@ -698,22 +767,34 @@ namespace Fort
             return -1;
         }
 
-        public void BuyAny()
+        public void BuyAny() => Craft(Random.Range(0, 3));
+
+        public bool Craft(int type)
         {
-            int t = FreeTile();
-            if (t < 0) { sfx.Denied(); Float(fortRoot.position + Vector3.up * 3f, "DECK FULL - MERGE!", Color.white, 56f, 1f); return; }
-            Buy(t);
+            int tile = FreeTile();
+            if (tile < 0) { sfx.Denied(); cardPunch[type] = 1f; Float(fortRoot.position + Vector3.up * 3f, "DECK FULL: MERGE!", Color.white, 56f, 1f); return false; }
+            if (scrap < CraftCost) { sfx.Denied(); cardPunch[type] = 1f; Float(fortRoot.position + Vector3.up * 3f, "NEED " + CraftCost + " SCRAP", Hex("#ff8a7a"), 54f, 0.8f); return false; }
+            scrap -= CraftCost; crafted++; bought = crafted;
+            var c = MakeCannon(type, 1, tile); grid[tile] = c; c.drop = 0f; c.pop = 0.8f;
+            scrapPunch = 0.6f;
+            lastEvent = "craft " + WName[type];
+            return true;
         }
 
-        public bool Buy(int tile)
+        void DropUpdate(float dt)
         {
-            if (grid[tile] != null) return false;
-            if (scrap < Cost) { sfx.Denied(); buildPunch = 1f; Float(fortRoot.TransformPoint(TilePos(tile)) + Vector3.up, "NEED " + Cost, Hex("#ff8a7a"), 54f, 0.8f); return false; }
-            scrap -= Cost; bought++;
-            var c = MakeCannon(1, tile); grid[tile] = c; c.drop = 0f; c.pop = 0.8f;
-            sfx.Buy(); scrapPunch = 0.6f;
-            lastEvent = "buy " + tile;
-            return true;
+            dropT -= dt;
+            if (dropFill) dropFill.sizeDelta = new Vector2(1000f * Mathf.Clamp01(1f - dropT / dropEvery), 14);
+            if (dropT > 0f) return;
+            var free = new List<int>();
+            for (int i = 0; i < grid.Length; i++) if (grid[i] == null) free.Add(i);
+            if (free.Count == 0) { dropT = 0.4f; return; }
+            int tile = free[Random.Range(0, free.Count)];
+            int type = Random.Range(0, 3);
+            var c = MakeCannon(type, 1, tile); grid[tile] = c; c.drop = 0f; c.pop = 0.8f;
+            Float(fortRoot.TransformPoint(TilePos(tile)) + Vector3.up * 2.4f, "FREE " + WName[type], WCol[type], 46f, 0.9f);
+            dropT = dropEvery;
+            lastEvent = "drop " + WName[type];
         }
 
         public void ContinueFromCheckpoint()
@@ -724,17 +805,20 @@ namespace Fort
             shots.Clear();
             ClearBombs(); bossActive = false; boss = null;
             SetDeck(cpDeck);
-            distance = cpDist; nextTownAt = cpNext; town = cpTown; scrap = cpScrap; bought = cpBought;
-            hull = hullMax; hullShown = 1f; spawnT = 2f;
+            distance = cpDist; nextTownAt = cpNext; town = cpTown; scrap = cpScrap; bought = cpBought; crafted = cpBought;
+            hull = hullMax; hullShown = 1f; dropT = 2f;
+            waveQueue.Clear();
+            if (cpBoss) { wave = WavesPerTown; inBreak = true; breakT = 2.0f; }
+            else { wave = 0; inBreak = true; breakT = 2.2f; }
             StartGame();
-            if (cpBoss) Banner("OGRE CHIEF AGAIN!", "Kick the goblins off this time", 1.8f); else Banner("BACK AT TOWN " + cpTown, "Your cannons are waiting", 1.8f);
+            if (cpBoss) Banner("OGRE CHIEF AGAIN!", "Bring cannons: they crush armor", 1.8f); else Banner("BACK AT TOWN " + cpTown, "Your weapons are waiting", 1.8f);
             lastEvent = "continue " + cpTown;
         }
 
         string DeckString()
         {
             var sb = new System.Text.StringBuilder();
-            for (int i = 0; i < grid.Length; i++) sb.Append(grid[i] == null ? '.' : (char)('0' + grid[i].level));
+            for (int i = 0; i < grid.Length; i++) sb.Append(grid[i] == null ? '.' : (char)('a' + grid[i].type * 7 + grid[i].level - 1));
             return sb.ToString();
         }
 
@@ -748,7 +832,7 @@ namespace Fort
                 {
                     if (grid[a] == null || grid[a].drop < 1f) continue;
                     for (int b = a + 1; b < grid.Length; b++)
-                        if (grid[b] != null && grid[b].drop >= 1f && grid[b].level == grid[a].level && grid[a].level < MaxLevel) { guideA = grid[a]; guideB = grid[b]; break; }
+                        if (grid[b] != null && grid[b].drop >= 1f && grid[b].level == grid[a].level && grid[b].type == grid[a].type && grid[a].level < MaxLevel) { guideA = grid[a]; guideB = grid[b]; break; }
                 }
             }
             if (guideA == null) { guideGlow.gameObject.SetActive(false); return; }
@@ -767,35 +851,18 @@ namespace Fort
 
         void BotUpdate(float dt)
         {
-            botPunchT -= dt;
-            if (botPunchT <= 0f)
-            {
-                foreach (var be in enemies) if (be.boarded && !be.kicked && be.jumpT >= 1f) { PunchBoarder(be); botPunchT = Mathf.Max(0.18f, botDelay * 0.35f); break; }
-            }
             if (botDrag != null) return;
-            foreach (var b in bombs)
-            {
-                if (b.botDecided || b.t / b.dur < 0.3f || grid[b.tile] == null) continue;
-                b.botDecided = true;
-                if (botDelay > 1f && Random.value < 0.4f) continue; // a casual player misses some
-                int safe = SafeFreeTile();
-                if (safe < 0) continue;
-                botDrag = grid[b.tile]; botFrom = b.tile; botTo = safe; botDragT = 0f; botStart = TilePos(b.tile); sfx.Lift();
-                return;
-            }
             botT -= dt;
             if (botT > 0f) return;
             botT = botDelay;
-            // merge first
             for (int a = 0; a < grid.Length; a++)
             {
-                if (grid[a] == null) continue;
+                if (grid[a] == null || grid[a].drop < 1f) continue;
                 for (int b = 0; b < grid.Length; b++)
                 {
-                    if (a == b || grid[b] == null) continue;
-                    if (grid[a].level == grid[b].level && grid[a].level < MaxLevel && BoarderAt(a) == null && BoarderAt(b) == null)
+                    if (a == b || grid[b] == null || grid[b].drop < 1f) continue;
+                    if (grid[a].level == grid[b].level && grid[a].type == grid[b].type && grid[a].level < MaxLevel)
                     {
-                        // drag the back one onto the front one
                         int from = a / Cols < b / Cols ? a : b, to = from == a ? b : a;
                         botDrag = grid[from]; botFrom = from; botTo = to; botDragT = 0f; botStart = TilePos(from);
                         sfx.Lift();
@@ -803,7 +870,25 @@ namespace Fort
                     }
                 }
             }
-            if (scrap >= Cost && FreeTile() >= 0) { buildPunch = 1f; BuyAny(); }
+            if (FreeTile() < 0)
+            {
+                int need = NeededWeapon(); Cannon worst = null;
+                foreach (var c in grid) if (c != null && c.type != need && (worst == null || c.level < worst.level)) worst = c;
+                if (worst != null && worst.level <= 2) { Recycle(worst); return; }
+            }
+            if (scrap >= CraftCost && FreeTile() >= 0) Craft(botDelay > 2.2f ? Random.Range(0, 3) : NeededWeapon());
+        }
+
+        public int NeededWeapon()
+        {
+            float g = 0, o = 0, b = 0;
+            foreach (var e in enemies) { if (e.dead || e.kicked) continue; if (e.kind == 0) g += 1; else if (e.kind == 1) o += 3; else if (e.kind == 2) b += 1.5f; else o += 8; }
+            foreach (var k in waveQueue) { if (k == 0) g += 0.7f; else if (k == 1) o += 2f; else b += 1f; }
+            float[] have = new float[3];
+            foreach (var c in grid) if (c != null) have[c.type] += Mathf.Pow(2.4f, c.level - 1);
+            float[] need = { o / (1f + have[0]), g / (1f + have[1]), b / (1f + have[2]) };
+            int best = 0; for (int i = 1; i < 3; i++) if (need[i] > need[best]) best = i;
+            return best;
         }
 
         void UpdateBotDrag(float dt)
@@ -823,40 +908,92 @@ namespace Fort
 
         // ------------------------------------------------------------------ spawning
 
+        float TownScale() => 1f + 1.1f * town + 0.35f * town * town + 0.12f * town * town * town;
+        public int AliveCount() { int n = 0; foreach (var e in enemies) if (!e.dead && !e.kicked) n++; return n; }
+
+        List<int> BuildWave(int t, int w)
+        {
+            int g, o, b;
+            if (w == 0) { g = 6 + 2 * t; b = t >= 1 ? 2 + t : 0; o = t >= 2 ? t - 1 : 0; }
+            else if (w == 1) { g = 4 + 2 * t; b = 4 + t; o = t >= 1 ? t : 0; }
+            else { g = 4 + t; o = 3 + t; b = t; }
+            var q = new List<int>();
+            for (int i = 0; i < g; i++) q.Add(0);
+            for (int i = 0; i < b; i++) q.Add(2);
+            for (int i = 0; i < o; i++) q.Add(1);
+            var rng = new System.Random(t * 97 + w * 13 + 5);
+            for (int i = q.Count - 1; i > 0; i--) { int j = rng.Next(i + 1); int tmp = q[i]; q[i] = q[j]; q[j] = tmp; }
+            return q;
+        }
+
+        string WaveText(List<int> q)
+        {
+            int g = 0, o = 0, b = 0;
+            foreach (var k in q) { if (k == 0) g++; else if (k == 1) o++; else b++; }
+            var s = "";
+            if (g > 0) s += "<color=#7dff5a>" + g + " GOBLINS</color>   ";
+            if (b > 0) s += "<color=#d08cff>" + b + " BATS</color>   ";
+            if (o > 0) s += "<color=#b9a8ff>" + o + " OGRES</color>";
+            return s.Trim();
+        }
+
+        void StartWave()
+        {
+            waveQueue.Clear(); waveQueue.AddRange(BuildWave(town, wave));
+            waveTotal = waveQueue.Count; inBreak = false; waveSpawnT = 0.6f;
+            int g = 0, o = 0, b = 0; foreach (var k in waveQueue) { if (k == 0) g++; else if (k == 1) o++; else b++; }
+            string tip = o >= 2 && o * 3 >= g ? "Ogres! CANNONS crush their armor" : b >= g ? "Bats! CROSSBOWS shoot them down" : "Goblins! GATLINGS shred them";
+            Banner("WAVE " + (wave + 1) + " / " + WavesPerTown, tip, 2.2f);
+            lastEvent = "wave " + (wave + 1);
+        }
+
         void SpawnUpdate(float dt)
         {
-            spawnT -= dt;
-            if (spawnT > 0f) return;
-            float d = distance;
-            float interval = Mathf.Lerp(1.35f, 0.7f, Mathf.Clamp01(d / 2500f));
-            spawnT = interval * Random.Range(0.7f, 1.25f) * (bossActive ? 2.2f : 1f);
-            int pack = 1 + (Random.value < Mathf.Clamp01(d / 1200f) * 0.5f ? 1 : 0) + (Random.value < Mathf.Clamp01((d - 900f) / 2000f) * 0.4f ? 1 : 0);
-            for (int i = 0; i < pack; i++)
+            if (bossActive)
             {
-                float r = Random.value;
-                int kind = 0;
-                if (d > 180f && r < Mathf.Clamp(0.08f + d / 3000f, 0f, 0.3f)) kind = 1;
-                else if (d > 80f && r > 1f - Mathf.Clamp(0.12f + d / 4000f, 0f, 0.3f)) kind = 2;
-                SpawnEnemy(kind);
+                minionT -= dt;
+                if (minionT <= 0f) { int[] cyc = { 0, 2, 0, 1 }; SpawnEnemy(cyc[minionK++ % cyc.Length]); minionT = Mathf.Lerp(2.6f, 1.5f, Mathf.Clamp01(town / 8f)); }
+                return;
+            }
+            if (inBreak)
+            {
+                breakT -= dt;
+                if (breakT <= 0f) { if (wave >= WavesPerTown) StartBoss(); else StartWave(); }
+                return;
+            }
+            if (waveQueue.Count > 0)
+            {
+                waveSpawnT -= dt;
+                if (waveSpawnT <= 0f)
+                {
+                    int k = waveQueue[0]; waveQueue.RemoveAt(0);
+                    SpawnEnemy(k);
+                    waveSpawnT = (k == 1 ? 1.5f : k == 2 ? 0.8f : 0.75f) * Mathf.Lerp(1.15f, 0.75f, Mathf.Clamp01(town / 8f));
+                }
+                return;
+            }
+            if (AliveCount() == 0)
+            {
+                wave++;
+                inBreak = true; breakT = 2.4f;
+                if (wave >= WavesPerTown) Banner("ALL WAVES CLEARED!", "Here comes the ogre chief", 1.8f);
+                else Banner("WAVE CLEARED!", "Merge and craft before the next one", 1.6f);
+                sfx.Town();
             }
         }
 
         public void SpawnEnemy(int kind)
         {
             var e = new Enemy { kind = kind };
-            float hpScale = HpScale();
-            float side = Random.value < 0.5f ? -1f : 1f;
-            float r = Random.value;
-            e.pos = new Vector3(Random.Range(-6.5f, 6.5f), 0f, Random.Range(34f, 46f));
+            float s = TownScale();
+            e.pos = new Vector3(Random.Range(-6.5f, 6.5f), 0f, Random.Range(36f, 46f));
             switch (kind)
             {
-                case 1: e.maxHp = 9f * hpScale; e.speed = 2.2f; e.reward = 9 + Mathf.RoundToInt(hpScale * 2.5f); e.damage = 15; e.radius = 1.4f; e.taps = 3; e.boardDps = 4.5f; break;
-                case 2: e.maxHp = 1.6f * hpScale; e.speed = 3.5f; e.reward = 3 + Mathf.RoundToInt(hpScale * 0.6f); e.damage = 5; e.radius = 0.8f; e.taps = 1; e.boardDps = 2f; break;
-                default: e.maxHp = 3f * hpScale; e.speed = 4.5f; e.reward = 4 + Mathf.RoundToInt(hpScale * 0.9f); e.damage = 8; e.radius = 0.9f; e.taps = 1; e.boardDps = 2.5f; break;
+                case 1: e.maxHp = 70f * s; e.speed = 2.0f; e.reward = 10 + 3 * town; e.damage = 14; e.radius = 1.4f; break;
+                case 2: e.maxHp = 9f * s; e.speed = 5.5f; e.reward = 3 + town; e.damage = 6; e.radius = 0.8f; break;
+                default: e.maxHp = 12f * s; e.speed = 4.2f; e.reward = 3 + town; e.damage = 6; e.radius = 0.9f; break;
             }
-            e.hp = e.maxHp; e.wob = Random.value * 10f;
-            if (distance > 45f) e.bombs = kind == 2 ? 1 : kind == 1 ? 2 : (Random.value < 0.4f ? 1 : 0);
-            e.bombCd = Random.Range(0.2f, 1.2f);
+            e.hp = e.maxHp; e.wob = Random.value * 10f; e.phase = Random.value * 6f;
             BuildEnemyVis(e);
             enemies.Add(e);
         }
@@ -868,8 +1005,36 @@ namespace Fort
             return p;
         }
 
+        void BuildBat(Enemy e)
+        {
+            e.t = new GameObject("Bat").transform; e.t.SetParent(world, false);
+            e.vis = new GameObject("Vis").transform; e.vis.SetParent(e.t, false);
+            e.scale = 1.3f; e.vis.localScale = Vector3.one * e.scale;
+            e.mat = new Material(batMat); e.baseCol = e.mat.GetColor("_BaseColor");
+            MeshKit.Obj("Shadow", e.t, MeshKit.Quad, shadowMat, new Vector3(0, 0.03f, 0), new Vector3(1.1f, 0.8f, 1f)).transform.localRotation = Quaternion.Euler(90, 0, 0);
+            MeshKit.Obj("Body", e.vis, MeshKit.Sphere, e.mat, Vector3.zero, new Vector3(0.5f, 0.45f, 0.6f), true);
+            e.head = new GameObject("Head").transform; e.head.SetParent(e.vis, false); e.head.localPosition = new Vector3(0, 0.12f, 0.3f);
+            MeshKit.Obj("Skull", e.head, MeshKit.Sphere, e.mat, Vector3.zero, Vector3.one * 0.36f, true);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                MeshKit.Obj("Ear", e.head, MeshKit.Sphere, e.mat, new Vector3(s * 0.12f, 0.2f, 0), new Vector3(0.1f, 0.22f, 0.06f), false);
+                MeshKit.Obj("Eye", e.head, MeshKit.Sphere, batEye, new Vector3(s * 0.08f, 0.04f, 0.15f), Vector3.one * 0.08f, false);
+            }
+            e.armL = new GameObject("WingL").transform; e.armL.SetParent(e.vis, false); e.armL.localPosition = new Vector3(-0.2f, 0.05f, 0);
+            MeshKit.Obj("W", e.armL, MeshKit.Block, wingMat, new Vector3(-0.45f, 0, 0), new Vector3(0.9f, 0.05f, 0.55f), true);
+            e.armR = new GameObject("WingR").transform; e.armR.SetParent(e.vis, false); e.armR.localPosition = new Vector3(0.2f, 0.05f, 0);
+            MeshKit.Obj("W", e.armR, MeshKit.Block, wingMat, new Vector3(0.45f, 0, 0), new Vector3(0.9f, 0.05f, 0.55f), true);
+            e.wheels = new Transform[0];
+            var bar = new GameObject("Hp").transform; bar.SetParent(e.t, false); bar.localPosition = new Vector3(0, 4.0f, 0);
+            MeshKit.Obj("Bg", bar, MeshKit.Quad, hpBgMat, Vector3.zero, new Vector3(e.radius * 1.4f, 0.2f, 1f));
+            MeshKit.Obj("Fg", bar, MeshKit.Quad, hpFgMat, new Vector3(0, 0, -0.01f), new Vector3(e.radius * 1.3f, 0.12f, 1f));
+            bar.gameObject.SetActive(false);
+            e.t.position = e.pos;
+        }
+
         void BuildEnemyVis(Enemy e)
         {
+            if (e.kind == 2) { BuildBat(e); return; }
             string nm = e.kind == 1 ? "Ogre" : e.kind == 2 ? "Bomber" : e.kind == 3 ? "OgreChief" : "Goblin";
             e.t = new GameObject(nm).transform; e.t.SetParent(world, false);
             e.vis = new GameObject("Vis").transform; e.vis.SetParent(e.t, false);
@@ -993,7 +1158,7 @@ namespace Fort
                         if (state == GameState.Over) vf = new Vector3(0, 0, -speed);
                         e.vel = Vector3.Lerp(e.vel, vf, 1f - Mathf.Exp(-dt * 5f));
                         e.pos += e.vel * dt;
-                        if (state == GameState.Play && (dist < 0.35f || (e.pos.z < 5.0f && Mathf.Abs(e.pos.x) < 3.2f))) { Board(e); continue; }
+                        if (state == GameState.Play && (dist < 0.35f || (e.pos.z < 5.0f && Mathf.Abs(e.pos.x) < 3.2f))) { Ram(e); continue; }
                         if (state == GameState.Play && e.bombs > 0 && dist < 15f && e.pos.z > 3f)
                         {
                             e.bombCd -= dt;
@@ -1009,6 +1174,14 @@ namespace Fort
                 float runSp = e.kind == 3 ? 3f : Mathf.Max(2f, g.magnitude);
                 e.phase += dt * runSp * 2.6f / Mathf.Max(0.8f, e.scale * 0.6f);
                 float a = Mathf.Sin(e.phase);
+                if (e.kind == 2)
+                {
+                    float f = Mathf.Sin(e.age * 16f + e.wob);
+                    e.armL.localRotation = Quaternion.Euler(0, 0, 25f + f * 45f); e.armR.localRotation = Quaternion.Euler(0, 0, -25f - f * 45f);
+                    e.vis.localPosition = new Vector3(0, 3f + Mathf.Sin(e.age * 3f + e.wob) * 0.3f, 0);
+                    e.vis.localScale = Vector3.one * e.scale;
+                    goto afterAnim;
+                }
                 e.legL.localRotation = Quaternion.Euler(a * 45f, 0, 0);
                 e.legR.localRotation = Quaternion.Euler(-a * 45f, 0, 0);
                 e.throwT = Mathf.Max(0f, e.throwT - dt);
@@ -1016,6 +1189,7 @@ namespace Fort
                 e.armR.localRotation = e.throwT > 0f ? Quaternion.Euler(-160f, 0, 0) : Quaternion.Euler(a * 35f - (e.kind == 0 ? 30f : 0f), 0, 0);
                 e.vis.localPosition = new Vector3(0, Mathf.Abs(Mathf.Cos(e.phase)) * 0.12f * e.scale, 0);
                 e.vis.localScale = Vector3.one * e.scale;
+                afterAnim:
                 if (e.flash > 0f) { e.flash -= dt * 6f; e.mat.SetColor("_BaseColor", Color.Lerp(e.baseCol, Color.white, Mathf.Clamp01(e.flash) * (e.kind == 3 ? 0.35f : 1f))); }
                 var bar = e.t.Find("Hp");
                 if (bar)
@@ -1209,26 +1383,25 @@ namespace Fort
         {
             bossActive = true;
             var e = new Enemy { kind = 3 };
-            float hs = HpScale();
             bool retry = hasCp && cpBoss && cpTown == town && bossHpFor > 0f;
-            e.maxHp = e.hp = retry ? bossHpFor : 18f * hs * (6f + (town + 1) * 2f);
+            e.maxHp = e.hp = retry ? bossHpFor : 420f * TownScale() * (1f + 0.3f * town);
             bossHpFor = e.maxHp;
-            e.speed = 6f; e.reward = 30 + (town + 1) * 25; e.damage = 30; e.radius = 2.6f;
+            e.speed = 1.1f; e.reward = 30 + (town + 1) * 25; e.damage = 30; e.radius = 2.6f;
             e.pos = new Vector3(0, 0, 42f); e.wob = 0f;
             BuildEnemyVis(e);
             enemies.Add(e); boss = e;
-            bossBombT = 3.0f; bossShotT = 5f;
-            if (!retry) { hasCp = true; cpBoss = true; cpDist = distance; cpNext = distance + 25f; cpDeck = DeckString(); cpScrap = scrap; cpBought = bought; cpTown = town; }
-            Banner("OGRE CHIEF!", "Beat it to free town " + (town + 1), 2.2f);
+            bossShotT = 5f; minionT = 3f; minionK = 0;
+            if (!retry) { hasCp = true; cpBoss = true; cpDist = distance; cpNext = distance + 25f; cpDeck = DeckString(); cpScrap = scrap; cpBought = crafted; cpTown = town; }
+            Banner("OGRE CHIEF!", "Armored: only CANNONS hurt it. Stop it before it reaches you", 2.6f);
             sfx.Hit(); shake = Mathf.Max(shake, 0.4f);
             lastEvent = "boss " + (town + 1);
         }
 
         void UpdateBossMove(Enemy e, float dt)
         {
-            var want = state == GameState.Over ? new Vector3(e.pos.x, 0, 60f) : new Vector3(Mathf.Sin(e.age * 0.55f) * 2.6f, 0f, 16f);
+            var want = state == GameState.Over ? new Vector3(e.pos.x, 0, 60f) : new Vector3(Mathf.Sin(e.age * 0.4f) * 1.5f, 0f, 6.8f);
             var to = want - e.pos;
-            var v = Vector3.ClampMagnitude(to * 1.2f, e.speed);
+            var v = Vector3.ClampMagnitude(to * 1.5f, e.speed);
             e.vel = Vector3.Lerp(e.vel, v, 1f - Mathf.Exp(-dt * 2f));
             e.pos += e.vel * dt;
         }
@@ -1236,25 +1409,17 @@ namespace Fort
         void UpdateBoss(float dt)
         {
             if (!bossActive || boss == null || boss.dead) return;
-            if (boss.pos.z > 24f) return;
-            bossBombT -= dt;
-            if (bossBombT <= 0f)
-            {
-                ThrowBomb(boss.pos + new Vector3(-0.8f, 3f, 0));
-                if (town >= 2) ThrowBomb(boss.pos + new Vector3(0.8f, 3f, 0));
-                if (town >= 4) ThrowBomb(boss.pos + new Vector3(0f, 3.4f, 0));
-                bossBombT = Mathf.Lerp(3.6f, 2.6f, Mathf.Clamp01(town / 8f));
-            }
             bossShotT -= dt;
+            bool close = boss.pos.z < 8f;
             if (bossShotT <= 0f)
             {
-                bossShotT = 4.5f;
-                var from = boss.pos + new Vector3(0, 1.8f, 1.5f); var to = new Vector3(Random.Range(-1.5f, 1.5f), 1.2f, 4.4f);
-                for (int k = 0; k < 14; k++) Emit(glowPs, Vector3.Lerp(from, to, k / 13f), Random.insideUnitSphere * 0.3f, HDR("#ff7a3a", 2.4f), 0.35f, 0.25f);
-                int dmg = 6 + town * 2;
-                hull -= dmg; hullFlash = 1f; shake = Mathf.Max(shake, 0.5f);
-                Explode(to, 0.9f, Hex("#ff7a3a")); sfx.Hit();
-                Float(to + Vector3.up * 1.5f, "-" + dmg, Hex("#ff5a5a"), 70f, 0.9f);
+                bossShotT = close ? 1.8f : 5f;
+                var from = boss.pos + new Vector3(0, 3.5f, 0); var to = new Vector3(Random.Range(-1.5f, 1.5f), 1.2f, 4.4f);
+                int dmg = close ? 12 + town * 3 : 4 + town;
+                if (!close) for (int k = 0; k < 14; k++) Emit(glowPs, Vector3.Lerp(from, to, k / 13f), Random.insideUnitSphere * 0.3f, HDR("#ff7a3a", 2.4f), 0.35f, 0.25f);
+                hull -= dmg; hullFlash = 1f; shake = Mathf.Max(shake, close ? 0.9f : 0.5f);
+                Explode(to, close ? 1.4f : 0.9f, Hex("#ff7a3a")); sfx.Hit();
+                Float(to + Vector3.up * 1.5f, (close ? "SMASH! -" : "-") + dmg, Hex("#ff5a5a"), close ? 80f : 70f, 0.9f);
             }
         }
 
@@ -1271,15 +1436,17 @@ namespace Fort
 
         // ------------------------------------------------------------------ cannons & shots
 
-        Enemy FindTarget(Vector3 from, float range)
+        Enemy FindTarget(Vector3 from, float range, int type)
         {
-            Enemy bestE = null; float bestD = range * range;
+            Enemy bestE = null; float bestD = float.MaxValue;
             foreach (var e in enemies)
             {
                 if (e.dead || e.hp <= 0f || e.boarded || e.kicked) continue;
+                if (type == 0 && e.kind == 2) continue;
                 float d = (e.pos - from).sqrMagnitude;
-                // prefer the closest to the fort
-                float k = d - (e.pos.z < 6f ? 30f : 0f);
+                if (d > range * range) continue;
+                float eff = Eff[type, e.kind];
+                float k = d - (e.pos.z < 8f ? 60f : 0f) - eff * 120f;
                 if (k < bestD) { bestD = k; bestE = e; }
             }
             return bestE;
@@ -1296,31 +1463,34 @@ namespace Fort
                 else if (!botHeld) c.root.localPosition = Vector3.Lerp(c.root.localPosition, TilePos(c.tile), 1f - Mathf.Exp(-dt * 18f));
                 if (c.drop < 1f)
                 {
-                    c.drop = Mathf.Min(1f, c.drop + dt * 3.2f);
-                    float y = (1f - c.drop) * (1f - c.drop) * 5f;
+                    c.drop = Mathf.Min(1f, c.drop + dt * 2.6f);
+                    float y = (1f - c.drop) * (1f - c.drop) * 7f;
                     c.vis.localPosition = new Vector3(0, y, 0);
-                    if (c.drop >= 1f) { Ring(c.root.position + Vector3.up * 0.1f, 2f, 0.3f, new Color(1, 1, 1, 0.8f)); for (int k = 0; k < 10; k++) Emit(puffPs, c.root.position + Vector3.up * 0.2f, new Vector3(Random.Range(-2f, 2f), 0.6f, Random.Range(-2f, 2f)), new Color(0.95f, 0.82f, 0.65f, 0.8f), 0.7f, 0.5f); }
+                    if (c.drop >= 1f) { Ring(c.root.position + Vector3.up * 0.1f, 2f, 0.3f, new Color(1, 1, 1, 0.8f)); for (int k = 0; k < 10; k++) Emit(puffPs, c.root.position + Vector3.up * 0.2f, new Vector3(Random.Range(-2f, 2f), 0.6f, Random.Range(-2f, 2f)), new Color(0.95f, 0.82f, 0.65f, 0.8f), 0.7f, 0.5f); sfx.Buy(); }
                 }
                 c.pop = Mathf.Max(0f, c.pop - dt * 3f);
                 float s = CannonScale(c.level);
                 float popS = 1f + Mathf.Sin(c.pop * Mathf.PI * 2.5f) * 0.18f * c.pop;
                 c.vis.localScale = Vector3.one * s * popS;
-                c.kick = Mathf.Max(0f, c.kick - dt * 6f);
+                c.kick = Mathf.Max(0f, c.kick - dt * (c.type == 1 ? 3f : 6f));
                 if (c.badge) { c.badge.rotation = cam.transform.rotation; c.badge.localScale = Vector3.one * (1f + c.pop * 0.35f + (c == guideA || c == guideB ? Mathf.Max(0f, Mathf.Sin(clock * 9f)) * 0.25f : 0f)); }
-                c.barrelRoot.localPosition = new Vector3(0, 0.35f, 0.25f - c.kick * 0.25f);
+                if (c.type == 1) { c.barrelRoot.localPosition = new Vector3(0, 0.35f, 0.25f); if (c.barrels[0]) c.barrels[0].Rotate(0, 0, dt * 900f * c.kick, Space.Self); }
+                else c.barrelRoot.localPosition = new Vector3(0, 0.35f, 0.25f - c.kick * 0.25f);
 
                 if (state != GameState.Play || held || botHeld || c.drop < 1f) continue;
-                if (BoarderAt(c.tile) != null) { c.turret.localRotation = Quaternion.Euler(0, Mathf.Sin(clock * 30f) * 12f, 0); continue; }
-                if (c.target == null || c.target.dead || c.target.boarded || c.target.kicked || (c.target.pos - c.root.position).sqrMagnitude > 26f * 26f) c.target = FindTarget(c.root.position, 24f);
+                if (c.target == null || c.target.dead || c.target.kicked || (c.target.pos - c.root.position).sqrMagnitude > 26f * 26f || (c.type == 0 && c.target.kind == 2)) c.target = FindTarget(c.root.position, 24f, c.type);
+                c.retarget -= dt;
+                if (c.retarget <= 0f) { c.retarget = 0.4f; var better = FindTarget(c.root.position, 24f, c.type); if (better != null) c.target = better; }
                 if (c.target != null)
                 {
-                    var dir = c.target.pos - c.root.position; dir.y = 0;
+                    var tp = c.target.pos + Vector3.up * (c.target.kind == 2 ? 3f : 0f);
+                    var dir = tp - c.root.position; dir.y = 0;
                     var want = Quaternion.LookRotation(dir);
                     c.turret.rotation = Quaternion.RotateTowards(c.turret.rotation, want, dt * 540f);
                     c.cd -= dt;
                     if (c.cd <= 0f && Quaternion.Angle(c.turret.rotation, want) < 25f)
                     {
-                        c.cd = Mathf.Max(0.24f, 0.62f - c.level * 0.055f);
+                        c.cd = WRate[c.type] * Mathf.Pow(0.93f, c.level - 1);
                         FireShot(c);
                     }
                 }
@@ -1331,22 +1501,25 @@ namespace Fort
         void FireShot(Cannon c)
         {
             c.kick = 1f;
-            int n = c.barrels.Length;
-            float dmgEach = Dmg[c.level] / n;
+            int n = c.type == 1 ? 1 : c.barrels.Length;
+            float dmgEach = WDmg(c.type, c.level) / n;
             for (int k = 0; k < n; k++)
             {
                 var b = c.barrels[k];
-                var muzzle = b.TransformPoint(new Vector3(0, 0, 0.75f + c.level * 0.05f));
-                var s = shotPool.Count > 0 ? shotPool.Dequeue() : new Shot { t = MeshKit.Obj("Shot", world, MeshKit.Quad, shotMat, Vector3.zero, Vector3.one).transform };
+                Vector3 muzzle = c.type == 1 ? b.TransformPoint(new Vector3(0, 0, 0.9f)) : b.TransformPoint(new Vector3(0, 0, c.type == 0 ? 0.75f + c.level * 0.05f : 0.8f));
+                Shot s;
+                if (shotPool.Count > 0) s = shotPool.Dequeue();
+                else { s = new Shot { t = MeshKit.Obj("Shot", world, MeshKit.Quad, shotMats[0], Vector3.zero, Vector3.one).transform }; s.mr = s.t.GetComponent<MeshRenderer>(); }
                 s.t.gameObject.SetActive(true);
-                s.pos = muzzle; s.target = c.target; s.lastTargetPos = c.target.pos; s.dmg = dmgEach; s.life = 0f; s.level = c.level;
-                float size = 0.38f + c.level * 0.06f;
+                s.mr.sharedMaterial = shotMats[c.type];
+                s.pos = muzzle; s.target = c.target; s.lastTargetPos = c.target.pos; s.dmg = dmgEach; s.life = 0f; s.level = c.level; s.type = c.type;
+                float size = c.type == 0 ? 0.42f + c.level * 0.07f : c.type == 1 ? 0.2f + c.level * 0.02f : 0.28f + c.level * 0.03f;
                 s.t.localScale = new Vector3(size, size, 1f);
                 shots.Add(s);
-                Emit(glowPs, muzzle, b.forward * 3f, HDR("#ffd27a", 2.5f), 0.55f + c.level * 0.06f, 0.09f);
-                for (int q = 0; q < 2; q++) Emit(puffPs, muzzle, b.forward * 2.5f + Random.insideUnitSphere * 0.6f, new Color(1f, 0.93f, 0.82f, 0.75f), 0.45f + c.level * 0.05f, 0.4f);
+                Emit(glowPs, muzzle, (muzzle - c.root.position).normalized * 3f, c.type == 1 ? HDR("#fff2a0", 2.5f) : HDR("#ffd27a", 2.5f), c.type == 1 ? 0.3f : 0.55f + c.level * 0.06f, 0.08f);
+                if (c.type == 0) for (int q = 0; q < 2; q++) Emit(puffPs, muzzle, (muzzle - c.root.position).normalized * 2.5f + Random.insideUnitSphere * 0.6f, new Color(1f, 0.93f, 0.82f, 0.75f), 0.45f + c.level * 0.05f, 0.4f);
             }
-            sfx.Cannon(c.level);
+            if (c.type == 1) { if (Random.value < 0.5f) sfx.Tick(); } else sfx.Cannon(c.type == 0 ? c.level + 2 : 1);
         }
 
         void UpdateShots(float dt)
@@ -1355,33 +1528,41 @@ namespace Fort
             {
                 var s = shots[i];
                 s.life += dt;
-                Vector3 tp = s.target != null && !s.target.dead ? s.target.pos + Vector3.up * 0.7f : s.lastTargetPos;
-                if (s.target != null && !s.target.dead) s.lastTargetPos = tp;
+                bool alive = s.target != null && !s.target.dead && !s.target.kicked;
+                Vector3 tp = alive ? s.target.pos + Vector3.up * (s.target.kind == 2 ? 3f : s.target.kind == 3 ? 3f : 0.8f) : s.lastTargetPos;
+                if (alive) s.lastTargetPos = tp;
                 var to = tp - s.pos;
-                float step = (34f + s.level * 2f) * dt;
+                float step = WSpeed[s.type] * dt;
                 bool arrive = to.magnitude <= step + 0.3f;
                 s.pos += to.normalized * Mathf.Min(step, to.magnitude);
-                // little arc
-                s.t.position = s.pos + Vector3.up * Mathf.Sin(Mathf.Clamp01(s.life * 3f) * Mathf.PI) * 0.4f;
+                s.t.position = s.pos + (s.type == 0 ? Vector3.up * Mathf.Sin(Mathf.Clamp01(s.life * 2.5f) * Mathf.PI) * 0.6f : Vector3.zero);
                 s.t.rotation = cam.transform.rotation;
-                if (Random.value < 0.6f) Emit(glowPs, s.t.position, Vector3.zero, HDR("#ffb050", 1.4f), 0.18f + s.level * 0.03f, 0.18f);
+                if (s.type != 1 && Random.value < 0.6f) Emit(glowPs, s.t.position, Vector3.zero, s.type == 0 ? HDR("#ffb050", 1.4f) : HDR("#7dff9a", 1.4f), 0.16f + s.level * 0.03f, 0.18f);
                 if (arrive || s.life > 1.5f)
                 {
-                    if (s.target != null && !s.target.dead && !s.target.boarded && !s.target.kicked) HitEnemy(s.target, s.dmg, s.level);
+                    if (alive) HitEnemy(s.target, s.dmg, s.level, s.type);
                     s.t.gameObject.SetActive(false); shots.RemoveAt(i); shotPool.Enqueue(s);
                 }
             }
         }
 
-        void HitEnemy(Enemy e, float dmg, int level)
+        void HitEnemy(Enemy e, float dmg, int level, int type)
         {
-            e.hp -= dmg; e.flash = 1f;
-            for (int k = 0; k < 4; k++) Emit(glowPs, e.pos + Vector3.up * 0.8f, Random.insideUnitSphere * 4f, HDR("#ffd27a", 2f), 0.12f, 0.25f);
-            e.vel += new Vector3(0, 0, 1.2f + level * 0.2f) * 0.5f;
+            float mult = Eff[type, e.kind];
+            e.hp -= dmg * mult; e.flash = 1f;
+            var hp = e.pos + Vector3.up * (e.kind == 2 ? 3f : 0.8f);
+            for (int k = 0; k < (type == 1 ? 1 : 4); k++) Emit(glowPs, hp, Random.insideUnitSphere * 4f, HDR(mult >= 1.5f ? "#ffd27a" : "#c0c0c0", 2f), 0.12f, 0.25f);
+            if (clock - e.hitFloatT > 0.9f)
+            {
+                e.hitFloatT = clock;
+                if (mult >= 2f) Float(hp + Vector3.up * 1.2f, "x" + mult.ToString("0.#") + "!", Hex("#7dff9a"), 50f, 0.6f);
+                else if (mult <= 0.3f) Float(hp + Vector3.up * 1.2f, "WEAK!", Hex("#c8c8c8"), 46f, 0.6f);
+            }
+            if (e.kind != 3 && type == 0) e.vel += new Vector3(0, 0, 1.5f);
             if (e.hp <= 0f && e.kind == 3) { BossDefeated(e); return; }
             if (e.hp <= 0f)
             {
-                Explode(e.pos + Vector3.up * 0.7f, e.kind == 1 ? 1.5f : e.kind == 2 ? 0.7f : 1f, e.baseCol);
+                Explode(hp, e.kind == 1 ? 1.5f : e.kind == 2 ? 0.7f : 1f, e.baseCol);
                 sfx.Boom(e.kind == 1);
                 shake = Mathf.Max(shake, e.kind == 1 ? 0.45f : 0.12f);
                 KillEnemy(e, true);
@@ -1419,13 +1600,13 @@ namespace Fort
         {
             town++;
             nextTownAt = distance + TownEvery;
-            float heal = hullMax * 0.6f;
-            hull = Mathf.Min(hullMax, hull + heal);
+            hull = hullMax;
+            wave = 0; waveQueue.Clear(); inBreak = true; breakT = 3.2f;
             int bonus = 10 + town * 8;
             scrap += bonus; scrapPunch = 1f;
             sfx.Town();
             Banner("TOWN " + town + " FREED!", "+" + bonus + " scrap   hull repaired   checkpoint", 2.4f);
-            hasCp = true; cpBoss = false; cpDist = distance; cpNext = nextTownAt; cpDeck = DeckString(); cpScrap = scrap; cpBought = bought; cpTown = town;
+            hasCp = true; cpBoss = false; cpDist = distance; cpNext = nextTownAt; cpDeck = DeckString(); cpScrap = scrap; cpBought = crafted; cpTown = town;
             lastEvent = "town " + town;
             // a little adobe town beside the road, then an arch over it
             var rng = new System.Random(town * 31);
@@ -1565,13 +1746,25 @@ namespace Fort
             UIKit.Text("BossLabel", bbar.transform, "OGRE CHIEF", 30, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(hullW, 40));
             bossBar.SetActive(false);
 
-            buildImg = UIKit.Img("Build", hud.transform, UIKit.Rounded, Hex("#ff8a2a"), botC, new Vector2(0, 170), new Vector2(620, 170));
-            buildBtn = buildImg.rectTransform;
-            UIKit.Img("BuildShine", buildImg.transform, UIKit.Rounded, new Color(1, 1, 1, 0.22f), new Vector2(0.5f, 1f), new Vector2(0, -34), new Vector2(580, 50));
-            UIKit.Text("BuildLabel", buildImg.transform, "BUILD CANNON", 62, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 26), new Vector2(600, 80));
-            buildText = UIKit.Text("BuildCost", buildImg.transform, "8", 50, Hex("#fff2b0"), new Vector2(0.5f, 0.5f), new Vector2(0, -36), new Vector2(600, 60));
-            hintBg = UIKit.Img("HintBg", hud.transform, UIKit.Rounded, new Color(0.12f, 0.3f, 0.12f, 0.8f), botC, new Vector2(0, 310), new Vector2(1040, 78));
-            hintText = UIKit.Text("Hint", hintBg.transform, "", 40, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 2), new Vector2(1020, 70));
+            for (int i = 0; i < 3; i++)
+            {
+                var wcard = UIKit.Img("Card" + i, hud.transform, UIKit.Rounded, WCol[i], botC, new Vector2(-350 + i * 350, 135), new Vector2(330, 200));
+                cardImg[i] = wcard; cardRt[i] = wcard.rectTransform;
+                UIKit.Img("Shine", wcard.transform, UIKit.Rounded, new Color(1, 1, 1, 0.22f), new Vector2(0.5f, 1f), new Vector2(0, -30), new Vector2(300, 44));
+                UIKit.Text("Name", wcard.transform, WName[i], 52, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 44), new Vector2(320, 70));
+                UIKit.Text("Vs", wcard.transform, WVs[i], 34, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, -6), new Vector2(320, 50));
+                cardCost[i] = UIKit.Text("Cost", wcard.transform, "8", 40, Hex("#fff2b0"), new Vector2(0.5f, 0.5f), new Vector2(0, -56), new Vector2(320, 56));
+            }
+            var dbar = UIKit.Img("DropBar", hud.transform, UIKit.Rounded, new Color(0.15f, 0.07f, 0.03f, 0.7f), botC, new Vector2(0, 262), new Vector2(1010, 26));
+            dropFill = UIKit.Img("DropFill", dbar.transform, UIKit.Rounded, Hex("#ffd84a"), new Vector2(0f, 0.5f), new Vector2(5, 0), new Vector2(0, 14)).rectTransform;
+            dropFill.pivot = new Vector2(0f, 0.5f);
+            UIKit.Text("DropLabel", dbar.transform, "FREE WEAPON CRATE", 22, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(1000, 26));
+            hintBg = UIKit.Img("HintBg", hud.transform, UIKit.Rounded, new Color(0.12f, 0.3f, 0.12f, 0.8f), botC, new Vector2(0, 322), new Vector2(1040, 78));
+            hintText = UIKit.Text("Hint", hintBg.transform, "", 34, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 2), new Vector2(1020, 70));
+            var inc = UIKit.Img("Incoming", hud.transform, UIKit.Rounded, new Color(0.22f, 0.1f, 0.06f, 0.62f), topC, new Vector2(0, -292), new Vector2(hullW + 24, 52));
+            incomingGo = inc.gameObject;
+            incomingText = UIKit.Text("IncomingText", inc.transform, "", 32, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(hullW + 10, 48));
+            incomingText.richText = true;
 
             bannerText = UIKit.Text("Banner", cgo.transform, "", 130, Hex("#ffd84a"), new Vector2(0.5f, 0.5f), new Vector2(0, 560), new Vector2(1060, 170));
             bannerSub = UIKit.Text("BannerSub", cgo.transform, "", 52, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 455), new Vector2(1060, 80));
@@ -1582,7 +1775,7 @@ namespace Fort
             var t1 = UIKit.Text("Logo1", titleScreen.transform, "ROLLING", 180, Hex("#ffd84a"), topC, new Vector2(0, -250), new Vector2(1060, 210));
             var t2 = UIKit.Text("Logo2", titleScreen.transform, "FORT", 250, Hex("#ff7a3a"), topC, new Vector2(0, -460), new Vector2(1060, 260));
             t1.rectTransform.localRotation = Quaternion.Euler(0, 0, 3); t2.rectTransform.localRotation = Quaternion.Euler(0, 0, -3);
-            UIKit.Text("Sub", titleScreen.transform, "Merge cannons. Kick goblins off. Free the towns.", 58, Color.white, topC, new Vector2(0, -640), new Vector2(1060, 80));
+            UIKit.Text("Sub", titleScreen.transform, "Merge weapons. Counter the horde. Free the towns.", 58, Color.white, topC, new Vector2(0, -640), new Vector2(1060, 80));
             titleTap = UIKit.Text("Tap", titleScreen.transform, "TAP TO ROLL", 90, Color.white, botC, new Vector2(0, 330), new Vector2(1060, 120));
             titleBest = UIKit.Text("Best", titleScreen.transform, "", 46, Hex("#ffe27a"), botC, new Vector2(0, 225), new Vector2(1060, 70));
 
@@ -1628,10 +1821,10 @@ namespace Fort
             int d = Mathf.FloorToInt(distance);
             if (force || d != shownDist) { shownDist = d; distText.text = d + " m"; }
             if (force || scrap != shownScrap) { shownScrap = scrap; scrapText.text = scrap.ToString(); }
-            if (force || Cost != shownCost) { shownCost = Cost; buildText.text = "COST " + Cost; }
-            float into = bossActive ? 1f : 1f - (nextTownAt - distance) / TownEvery;
+            if (force || Cost != shownCost) { shownCost = Cost; for (int i = 0; i < 3; i++) if (cardCost[i]) cardCost[i].text = Cost.ToString(); }
+            float into = Mathf.Clamp01((wave + (inBreak || waveTotal == 0 ? 0f : 1f - (waveQueue.Count + AliveCount()) / (float)waveTotal)) / (WavesPerTown + 1f)); if (bossActive) into = 0.9f;
             townFill.sizeDelta = new Vector2(townW * Mathf.Clamp01(into), 30);
-            townText.text = bossActive ? "BEAT THE OGRE CHIEF!" : "TOWN " + (town + 1) + "  " + Mathf.CeilToInt(Mathf.Max(0f, nextTownAt - distance)) + " m";
+            townText.text = bossActive ? "BEAT THE OGRE CHIEF!" : "TOWN " + (town + 1) + "   WAVE " + Mathf.Min(WavesPerTown, wave + 1) + "/" + WavesPerTown;
             if (bossBar != null) { bossBar.SetActive(bossActive && boss != null && state == GameState.Play); if (bossActive && boss != null) bossFill.sizeDelta = new Vector2(hullW * Mathf.Clamp01(boss.hp / boss.maxHp), 30); }
         }
 
@@ -1647,19 +1840,30 @@ namespace Fort
 
             scrapPunch = Mathf.Max(0f, scrapPunch - dt * 4f);
             scrapPill.localScale = Vector3.one * (1f + scrapPunch * 0.12f);
-            buildPunch = Mathf.Max(0f, buildPunch - dt * 5f);
             bool afford = scrap >= Cost && FreeTile() >= 0;
-            buildImg.color = afford ? Color.Lerp(Hex("#ff8a2a"), Hex("#ffb04a"), Mathf.Max(0f, Mathf.Sin(clock * 6f)) * 0.6f) : Hex("#8a6a5a");
-            buildBtn.localScale = Vector3.one * (1f - buildPunch * 0.08f + (afford ? Mathf.Sin(clock * 6f) * 0.015f : 0f));
+            for (int i = 0; i < 3; i++)
+            {
+                cardPunch[i] = Mathf.Max(0f, cardPunch[i] - dt * 5f);
+                cardImg[i].color = afford ? WCol[i] : Color.Lerp(WCol[i], new Color(0.35f, 0.3f, 0.3f), 0.65f);
+                cardRt[i].localScale = Vector3.one * (1f - cardPunch[i] * 0.08f);
+            }
+            if (incomingGo != null)
+            {
+                bool showInc = state == GameState.Play && !bossActive;
+                incomingGo.SetActive(showInc);
+                if (showInc)
+                {
+                    var rest = new List<int>(waveQueue); foreach (var e in enemies) if (!e.dead && !e.kicked) rest.Add(e.kind);
+                    incomingText.text = inBreak ? (wave >= WavesPerTown ? "<color=#ff8a6a>OGRE CHIEF COMING</color>" : "NEXT:  " + WaveText(BuildWave(town, wave))) : (rest.Count > 0 ? "INCOMING:  " + WaveText(rest) : "");
+                }
+            }
             string hint = null;
             if (state == GameState.Play)
             {
                 bool bombOnCannon = false; foreach (var bb in bombs) if (grid[bb.tile] != null) { bombOnCannon = true; break; }
-                if (BoardedCount() > 0 && (boardHintsLeft > 0 || kicks < 3)) hint = "GOBLINS ON DECK!  TAP THEM TO KICK THEM OFF";
-                else if (bombOnCannon && bombHintsLeft > 0) hint = "DYNAMITE!  DRAG THAT CANNON OUT OF THE RED CIRCLE";
-                else if (guideA != null) hint = "DRAG  " + guideA.level + "  ONTO  " + guideA.level + "  =  ONE LV " + (guideA.level + 1) + " CANNON, x" + (Dmg[guideA.level + 1] / Dmg[guideA.level]).ToString("0.#") + " POWER";
-                else if (bought == 0 && scrap >= Cost) hint = "TAP  BUILD CANNON";
-                else if (FreeTile() < 0) hint = "DECK FULL: MERGE TWINS TO MAKE ROOM";
+                if (guideA != null) hint = "MERGE: DRAG ONTO THE SAME WEAPON WITH THE SAME NUMBER";
+                else if (crafted == 0 && scrap >= Cost && state == GameState.Play && stateT > 6f) hint = "TAP A WEAPON CARD TO CRAFT IT";
+                else if (FreeTile() < 0) hint = "DECK FULL: MERGE, OR DRAG A WEAPON OFF THE DECK TO RECYCLE IT";
             }
             if (hint != null && hintText.text != hint) hintText.text = hint;
             hintBg.gameObject.SetActive(hint != null);
@@ -1700,11 +1904,17 @@ namespace Fort
         {
             var lv = new System.Text.StringBuilder();
             for (int i = 0; i < grid.Length; i++) lv.Append(grid[i] == null ? "." : grid[i].level.ToString());
-            return "state=" + state + " d=" + distance.ToString("0") + " hull=" + hull.ToString("0") + " scrap=" + scrap + " cost=" + Cost + " deck=" + lv + " enemies=" + enemies.Count + " kills=" + kills + " merges=" + merges + " town=" + town + " maxLv=" + maxLevel + " boarded=" + BoardedCount() + " kicks=" + kicks + " bombs=" + bombs.Count + " dodges=" + dodges + " hits=" + bombHits + " boss=" + (boss != null ? boss.hp.ToString("0") + "/" + boss.maxHp.ToString("0") : "-") + " last='" + lastEvent + "' fps=" + (1f / Mathf.Max(0.0001f, Time.smoothDeltaTime)).ToString("0");
+            return "state=" + state + " d=" + distance.ToString("0") + " hull=" + hull.ToString("0") + " scrap=" + scrap + " cost=" + Cost + " deck=" + DeckString() + " wave=" + wave + (inBreak ? "b" : "") + " q=" + waveQueue.Count + " enemies=" + enemies.Count + " kills=" + kills + " merges=" + merges + " town=" + town + " maxLv=" + maxLevel + " boarded=" + BoardedCount() + " kicks=" + kicks + " bombs=" + bombs.Count + " dodges=" + dodges + " hits=" + bombHits + " boss=" + (boss != null ? boss.hp.ToString("0") + "/" + boss.maxHp.ToString("0") : "-") + " last='" + lastEvent + "' fps=" + (1f / Mathf.Max(0.0001f, Time.smoothDeltaTime)).ToString("0");
         }
 
         public void TestMerge(int from, int to) { if (grid[from] != null && grid[to] != null) DropOn(grid[from], to); }
         public void Give(int n) { scrap += n; }
+        public void SetWave(int t, int w)
+        {
+            foreach (var e in enemies) if (e.t) Destroy(e.t.gameObject);
+            enemies.Clear(); bossActive = false; boss = null; bossHpFor = 0f;
+            town = t; wave = w; waveQueue.Clear(); inBreak = true; breakT = 0.8f; distance = 220f * t + 60f * w + 20f;
+        }
         public void Jump(float d) { distance = d; nextTownAt = (Mathf.Floor(d / TownEvery) + 1) * TownEvery; town = Mathf.FloorToInt(d / TownEvery); }
         public void SetDeck(string levels)
         {
@@ -1712,8 +1922,11 @@ namespace Fort
             for (int i = 0; i < grid.Length; i++) { if (grid[i] != null) Destroy(grid[i].root.gameObject); grid[i] = null; }
             for (int i = 0; i < Mathf.Min(levels.Length, grid.Length); i++)
             {
-                int l = levels[i] - '0';
-                if (l >= 1 && l <= MaxLevel) { grid[i] = MakeCannon(l, i); maxLevel = Mathf.Max(maxLevel, l); }
+                char ch = levels[i];
+                int ty = -1, l = 0;
+                if (ch >= '1' && ch <= '7') { ty = 0; l = ch - '0'; }
+                else if (ch >= 'a' && ch <= 'u') { int k = ch - 'a'; ty = k / 7; l = k % 7 + 1; }
+                if (ty >= 0) { grid[i] = MakeCannon(ty, l, i); maxLevel = Mathf.Max(maxLevel, l); }
             }
         }
     }
