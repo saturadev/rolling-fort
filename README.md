@@ -32,8 +32,8 @@ The agent compared trend snapshots to find the rising mechanic, designed its own
 ## Model and cost
 
 - Model: Claude Opus 5.5, high effort, in Claude Code.
-- Active time: 300 minutes.
-- Estimated cost at Anthropic API list prices: **$24.21** (422 input, 268,527 output, 69,266,934 cache-read and 623,323 cache-write tokens). This is an estimate, not a bill.
+- Active time: 312 minutes (including five rounds of feedback on the design).
+- Estimated cost at Anthropic API list prices: **$25.53** (440 input, 272,115 output, 75,056,479 cache-read and 634,092 cache-write tokens). This is an estimate, not a bill.
 
 ## Credits
 
