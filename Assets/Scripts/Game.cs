@@ -28,10 +28,15 @@ namespace Fort
         public Transform[] wheels;
         public Vector3 pos, vel;
         public float hp, maxHp, speed, flash, wob, age;
-        public int reward, damage;
+        public int reward, damage, bombs; public float bombCd;
         public bool dead;
         public Material mat; public Color baseCol;
         public float radius;
+    }
+
+    public class Bomb
+    {
+        public int tile; public float t, dur; public Vector3 from; public Transform stick, ring, fill; public bool wasOccupied, botDecided;
     }
 
     public class Shot
@@ -54,7 +59,7 @@ namespace Fort
         public static Game I;
         public static float clock;
         public static float simSpeed = 1f;
-        public const float Tile = 1.6f, DeckY = 1.32f, RoadLen = 140f, TownEvery = 250f;
+        public const float Tile = 1.6f, DeckY = 1.32f, RoadLen = 140f, TownEvery = 220f;
         public const int Cols = 3, Rows = 4, MaxLevel = 7;
         public static readonly float[] Dmg = { 0, 1f, 2.6f, 6.5f, 16f, 40f, 100f, 250f };
 
@@ -68,8 +73,12 @@ namespace Fort
         public Camera cam;
         Transform world, fortRoot, fortVis, deckRoot, flagT;
         Material[] levelMats; Material ironMat, darkMat, woodMat, woodLight, woodDark, tileMat, tileHi, tileOk, tileBad, rubberMat, sandMat, roadMat, dashMat, cactusMat, rockMat, mesaMat, mesaTop, adobeMat, adobeRoof, raiderMat, bruteMat, bikeMat, headMat, scarfMat, lampMat, spikeMat, flagMat, shotMat, ringMat, skyMat, puffMat, debrisMat, glowMat, shadowMat, hpBgMat, hpFgMat;
-        Material chassisMat; Color chassisCol; Material badgeMat; Transform guideGlow; float guideT;
-        bool hasCp; float cpDist, cpNext; string cpDeck; int cpScrap, cpBought, cpTown;
+        Material chassisMat; Color chassisCol; Material bombRingMat, bombFillMat, stickMat, bossMat;
+        readonly List<Bomb> bombs = new List<Bomb>();
+        public int dodges, bombHits; int bombHintsLeft = 3;
+        public Enemy boss; float bossHpFor; public bool bossActive; float bossBombT, bossShotT;
+        RectTransform bossFill; GameObject bossBar; Material badgeMat; Transform guideGlow; float guideT;
+        bool hasCp, cpBoss; float cpDist, cpNext; string cpDeck; int cpScrap, cpBought, cpTown;
         RectTransform newRunBtn; Image hintBg;
         ParticleSystem puffPs, debrisPs, glowPs, dustPs;
         Sfx sfx;
@@ -173,6 +182,10 @@ namespace Fort
             hpFgMat = Fx("HpFg", Hex("#ff4e5e"), 0f, false, false);
             skyMat = new Material(skyShader) { name = "Sky" };
             badgeMat = Fx("Badge", Color.white, 1f, false, false);
+            bombRingMat = Fx("BombRing", Hex("#ff2a2a"), 2f, false, false);
+            bombFillMat = Fx("BombFill", new Color(1f, 0.15f, 0.1f, 0.45f), 1f, false, false);
+            stickMat = Lit("Dynamite", Hex("#e8282e"), 0.4f);
+            bossMat = Lit("Boss", Hex("#2b2230"), 0.5f, 0.4f);
 
             SetupWorld();
             BuildFort();
@@ -469,7 +482,7 @@ namespace Fort
             for (int i = 0; i < grid.Length; i++) { if (grid[i] != null) Destroy(grid[i].root.gameObject); grid[i] = null; }
             distance = 0f; hull = hullMax; scrap = 20; bought = 0; kills = 0; merges = 0; town = 0; maxLevel = 1;
             nextTownAt = TownEvery; spawnT = 0.8f; hullShown = 1f;
-            dragging = null; botDrag = null; hasCp = false;
+            dragging = null; botDrag = null; hasCp = false; ClearBombs(); bossActive = false; boss = null; bossHpFor = 0f; bombHintsLeft = 3; dodges = 0; bombHits = 0;
             var c = MakeCannon(1, 7); grid[7] = c;
             UpdateHud(true);
         }
@@ -479,7 +492,7 @@ namespace Fort
             state = GameState.Play; stateT = 0f;
             titleScreen.SetActive(false); overScreen.SetActive(false); hud.SetActive(true);
             sfx.StartJingle(); sfx.Music(true);
-            Banner("ROLL OUT!", "Build cannons, merge twins", 1.6f);
+            Banner("ROLL OUT!", "Reach the town and beat its war rig", 1.8f);
         }
 
         void ShowTitle()
@@ -492,6 +505,7 @@ namespace Fort
         void GameOver()
         {
             state = GameState.Over; stateT = 0f; overT = 0f;
+            ClearBombs();
             bool rec = distance > best;
             if (rec) { best = distance; try { PlayerPrefs.SetFloat("fort_best", best); PlayerPrefs.Save(); } catch { } }
             sfx.Fail(); sfx.Boom(true);
@@ -502,7 +516,7 @@ namespace Fort
             overDist.text = Mathf.FloorToInt(distance) + " m";
             overBest.text = rec ? "NEW BEST!" : "BEST  " + Mathf.FloorToInt(best) + " m";
             overStats.text = "TOWNS " + town + "   RAIDERS " + kills + "   TOP CANNON LV" + maxLevel;
-            overTap.text = hasCp ? "TAP TO GO ON FROM TOWN " + cpTown : "TAP TO ROLL AGAIN";
+            overTap.text = !hasCp ? "TAP TO ROLL AGAIN" : cpBoss ? "TAP TO RETRY THE WAR RIG" : "TAP TO GO ON FROM TOWN " + cpTown;
             newRunBtn.gameObject.SetActive(hasCp);
             lastEvent = "over d=" + distance.ToString("0");
             sfx.Music(false);
@@ -539,7 +553,9 @@ namespace Fort
                     if (bot) BotUpdate(dt);
                     UpdateBotDrag(dt);
                     SpawnUpdate(dt);
-                    if (distance >= nextTownAt) ReachTown();
+                    if (!bossActive && distance >= nextTownAt) StartBoss();
+                    UpdateBoss(dt);
+                    UpdateBombs(dt);
                     if (hull <= 0f) GameOver();
                     break;
                 case GameState.Over:
@@ -699,11 +715,12 @@ namespace Fort
             enemies.Clear();
             foreach (var s in shots) { s.t.gameObject.SetActive(false); shotPool.Enqueue(s); }
             shots.Clear();
+            ClearBombs(); bossActive = false; boss = null;
             SetDeck(cpDeck);
             distance = cpDist; nextTownAt = cpNext; town = cpTown; scrap = cpScrap; bought = cpBought;
             hull = hullMax; hullShown = 1f; spawnT = 2f;
             StartGame();
-            Banner("BACK AT TOWN " + cpTown, "Your cannons are waiting", 1.8f);
+            if (cpBoss) Banner("WAR RIG AGAIN!", "Dodge the dynamite this time", 1.8f); else Banner("BACK AT TOWN " + cpTown, "Your cannons are waiting", 1.8f);
             lastEvent = "continue " + cpTown;
         }
 
@@ -744,6 +761,16 @@ namespace Fort
         void BotUpdate(float dt)
         {
             if (botDrag != null) return;
+            foreach (var b in bombs)
+            {
+                if (b.botDecided || b.t / b.dur < 0.3f || grid[b.tile] == null) continue;
+                b.botDecided = true;
+                if (botDelay > 1f && Random.value < 0.4f) continue; // a casual player misses some
+                int safe = SafeFreeTile();
+                if (safe < 0) continue;
+                botDrag = grid[b.tile]; botFrom = b.tile; botTo = safe; botDragT = 0f; botStart = TilePos(b.tile); sfx.Lift();
+                return;
+            }
             botT -= dt;
             if (botT > 0f) return;
             botT = botDelay;
@@ -778,7 +805,7 @@ namespace Fort
             if (botDragT >= 1f)
             {
                 var c = botDrag; botDrag = null;
-                if (grid[botFrom] == c && grid[botTo] != null) DropOn(c, botTo); else SnapBack(c);
+                if (grid[botFrom] == c) DropOn(c, botTo); else SnapBack(c);
             }
         }
 
@@ -790,7 +817,7 @@ namespace Fort
             if (spawnT > 0f) return;
             float d = distance;
             float interval = Mathf.Lerp(1.35f, 0.7f, Mathf.Clamp01(d / 2500f));
-            spawnT = interval * Random.Range(0.7f, 1.25f);
+            spawnT = interval * Random.Range(0.7f, 1.25f) * (bossActive ? 2.2f : 1f);
             int pack = 1 + (Random.value < Mathf.Clamp01(d / 1200f) * 0.5f ? 1 : 0) + (Random.value < Mathf.Clamp01((d - 900f) / 2000f) * 0.4f ? 1 : 0);
             for (int i = 0; i < pack; i++)
             {
@@ -805,7 +832,7 @@ namespace Fort
         public void SpawnEnemy(int kind)
         {
             var e = new Enemy { kind = kind };
-            float hpScale = 1f + distance / 200f + Mathf.Pow(distance / 800f, 2f);
+            float hpScale = HpScale();
             float side = Random.value < 0.5f ? -1f : 1f;
             float r = Random.value;
             if (r < 0.6f) e.pos = new Vector3(Random.Range(-7f, 7f), 0f, Random.Range(32f, 42f));
@@ -817,6 +844,8 @@ namespace Fort
                 default: e.maxHp = 3f * hpScale; e.speed = 5.8f; e.reward = 4 + Mathf.RoundToInt(hpScale * 0.9f); e.damage = 8; e.radius = 1.15f; break;
             }
             e.hp = e.maxHp; e.wob = Random.value * 10f;
+            if (distance > 45f) e.bombs = kind == 2 ? 1 : kind == 1 ? 2 : (Random.value < 0.4f ? 1 : 0);
+            e.bombCd = Random.Range(0.2f, 1.2f);
             BuildEnemyVis(e);
             enemies.Add(e);
         }
@@ -838,6 +867,19 @@ namespace Fort
                 MeshKit.Obj("LampR", e.vis, MeshKit.Sphere, lampMat, new Vector3(0.4f, 0.62f, 0.95f), Vector3.one * 0.2f, false);
                 MeshKit.Obj("Ram", e.vis, MeshKit.Block, spikeMat, new Vector3(0, 0.4f, 1.05f), new Vector3(1.2f, 0.25f, 0.2f), true);
                 for (int k = 0; k < 4; k++) wheels.Add(Wheel(e.vis, new Vector3(k % 2 == 0 ? -0.72f : 0.72f, 0.32f, k < 2 ? 0.6f : -0.6f), 0.64f));
+            }
+            else if (e.kind == 3)
+            {
+                e.mat = new Material(bossMat); e.baseCol = e.mat.GetColor("_BaseColor");
+                MeshKit.Obj("Body", e.vis, MeshKit.Block, e.mat, new Vector3(0, 0.95f, -0.3f), new Vector3(2.4f, 1.2f, 3.2f), true);
+                MeshKit.Obj("Cab", e.vis, MeshKit.Block, e.mat, new Vector3(0, 1.85f, 0.6f), new Vector3(2.0f, 0.8f, 1.1f), true);
+                MeshKit.Obj("Window", e.vis, MeshKit.Block, lampMat, new Vector3(0, 1.9f, 1.16f), new Vector3(1.6f, 0.25f, 0.05f), false);
+                MeshKit.Obj("Plate", e.vis, MeshKit.Block, scarfMat, new Vector3(0, 1.05f, 1.35f), new Vector3(2.5f, 0.8f, 0.25f), true);
+                for (int k = 0; k < 5; k++) { var sp = MeshKit.Obj("Spike", e.vis, MeshKit.Cylinder, spikeMat, new Vector3(-1.0f + k * 0.5f, 1.05f, 1.75f), new Vector3(0.16f, 0.4f, 0.16f), true); sp.transform.localRotation = Quaternion.Euler(90, 0, 0); }
+                for (int s = -1; s <= 1; s += 2) MeshKit.Obj("Stack", e.vis, MeshKit.Cylinder, darkMat, new Vector3(s * 0.8f, 2.4f, -1.2f), new Vector3(0.3f, 0.7f, 0.3f), true);
+                MeshKit.Obj("Skull", e.vis, MeshKit.Sphere, headMat, new Vector3(0, 2.45f, 0.5f), Vector3.one * 0.6f, true);
+                MeshKit.Obj("Flag", e.vis, MeshKit.Cube, scarfMat, new Vector3(0.9f, 3.0f, -0.4f), new Vector3(0.8f, 0.5f, 0.04f), true);
+                for (int k = 0; k < 6; k++) wheels.Add(Wheel(e.vis, new Vector3(k % 2 == 0 ? -1.25f : 1.25f, 0.5f, 0.9f - (k / 2) * 1.05f), 1.0f));
             }
             else if (e.kind == 1)
             {
@@ -871,6 +913,7 @@ namespace Fort
             MeshKit.Obj("Bg", bar, MeshKit.Quad, hpBgMat, Vector3.zero, new Vector3(e.radius * 1.4f, 0.2f, 1f));
             var fg = MeshKit.Obj("Fg", bar, MeshKit.Quad, hpFgMat, new Vector3(0, 0, -0.01f), new Vector3(e.radius * 1.3f, 0.12f, 1f));
             bar.gameObject.SetActive(false);
+            if (e.kind == 3) Destroy(bar.gameObject);
             e.t.position = e.pos;
         }
 
@@ -896,6 +939,8 @@ namespace Fort
                 e.age += dt;
                 if (state == GameState.Play || state == GameState.Over)
                 {
+                    if (e.kind == 3) { UpdateBossMove(e, dt); }
+                    else {
                     var target = ClosestOnFort(e.pos);
                     // aim for a spot on the hull, not the dead centre
                     var to = target - e.pos; to.y = 0;
@@ -908,15 +953,21 @@ namespace Fort
                     e.vel = Vector3.Lerp(e.vel, want, 1f - Mathf.Exp(-dt * 3f));
                     e.pos += e.vel * dt;
                     if (state == GameState.Play && dist < e.radius * 0.6f + 0.25f) { Ram(e); continue; }
+                    if (state == GameState.Play && e.bombs > 0 && dist < 15f && e.pos.z > -1f)
+                    {
+                        e.bombCd -= dt;
+                        if (e.bombCd <= 0f) { ThrowBomb(e.pos + Vector3.up * 1.6f); e.bombs--; e.bombCd = 1.4f; }
+                    }
+                    }
                 }
                 e.t.position = e.pos;
                 var fwd = e.vel.sqrMagnitude > 0.1f ? e.vel : Vector3.back;
                 e.t.rotation = Quaternion.Slerp(e.t.rotation, Quaternion.LookRotation(new Vector3(fwd.x, 0, fwd.z)), 1f - Mathf.Exp(-dt * 8f));
-                e.vis.localPosition = new Vector3(0, Mathf.Abs(Mathf.Sin(e.age * 13f + e.wob)) * 0.06f, 0); e.vis.localScale = Vector3.one * 1.25f;
+                e.vis.localPosition = new Vector3(0, Mathf.Abs(Mathf.Sin(e.age * 13f + e.wob)) * 0.06f, 0); e.vis.localScale = Vector3.one * (e.kind == 3 ? 1.7f : 1.25f);
                 // the ground scrolls under them at fort speed
                 float spin = (speed + e.vel.magnitude) * dt * 120f;
                 foreach (var w in e.wheels) w.Rotate(Vector3.right, spin, Space.Self);
-                if (e.flash > 0f) { e.flash -= dt * 6f; e.mat.SetColor("_BaseColor", Color.Lerp(e.baseCol, Color.white, Mathf.Clamp01(e.flash))); }
+                if (e.flash > 0f) { e.flash -= dt * 6f; e.mat.SetColor("_BaseColor", Color.Lerp(e.baseCol, Color.white, Mathf.Clamp01(e.flash) * (e.kind == 3 ? 0.35f : 1f))); }
                 var bar = e.t.Find("Hp");
                 if (bar)
                 {
@@ -966,6 +1017,163 @@ namespace Fort
             for (int k = 0; k < 14 * big; k++) Emit(glowPs, p, Random.insideUnitSphere * 7f * big + Vector3.up * 2f, Color.Lerp(HDR("#ffb040", 2.4f), HDR("#ffe680", 2.6f), Random.value), Random.Range(0.12f, 0.3f) * big, Random.Range(0.3f, 0.6f));
             for (int k = 0; k < 12 * big; k++) Emit(debrisPs, p, Random.insideUnitSphere * 6f * big + Vector3.up * 6f + Vector3.back * speed * 0.6f, Random.value < 0.5f ? col : Hex("#30323d"), Random.Range(0.15f, 0.35f) * big, Random.Range(0.7f, 1.2f));
             Ring(p, 2.4f * big, 0.3f, HDR("#ffd080", 1.8f));
+        }
+
+        float HpScale() => 1f + distance / 200f + Mathf.Pow(distance / 800f, 2f);
+
+        // ------------------------------------------------------------------ dynamite
+
+        int PickBombTile()
+        {
+            var occ = new List<int>(); var free = new List<int>();
+            for (int i = 0; i < grid.Length; i++)
+            {
+                bool targeted = false;
+                foreach (var b in bombs) if (b.tile == i) { targeted = true; break; }
+                if (targeted) continue;
+                if (grid[i] != null && grid[i] != dragging && grid[i] != botDrag) occ.Add(i); else if (grid[i] == null) free.Add(i);
+            }
+            if (occ.Count > 0 && (Random.value < 0.75f || free.Count == 0)) return occ[Random.Range(0, occ.Count)];
+            if (free.Count > 0) return free[Random.Range(0, free.Count)];
+            return -1;
+        }
+
+        int SafeFreeTile()
+        {
+            int[] order = { 10, 9, 11, 7, 6, 8, 4, 3, 5, 1, 0, 2 };
+            foreach (var i in order)
+            {
+                if (grid[i] != null) continue;
+                bool targeted = false;
+                foreach (var b in bombs) if (b.tile == i) { targeted = true; break; }
+                if (!targeted) return i;
+            }
+            return -1;
+        }
+
+        public void ThrowBomb(Vector3 from)
+        {
+            int tile = PickBombTile();
+            if (tile < 0) return;
+            var b = new Bomb { tile = tile, from = from, dur = Mathf.Lerp(2.0f, 1.45f, Mathf.Clamp01(distance / 2000f)), wasOccupied = grid[tile] != null };
+            b.ring = MeshKit.Obj("BombRing", deckRoot, MeshKit.Quad, bombRingMat, TilePos(tile) + Vector3.up * 0.1f, Vector3.one * Tile * 0.95f).transform;
+            b.ring.localRotation = Quaternion.Euler(90, 0, 0);
+            b.fill = MeshKit.Obj("BombFill", deckRoot, MeshKit.Quad, bombFillMat, TilePos(tile) + Vector3.up * 0.12f, Vector3.zero).transform;
+            b.fill.localRotation = Quaternion.Euler(90, 0, 0);
+            b.stick = new GameObject("Dynamite").transform; b.stick.SetParent(world, false);
+            MeshKit.Obj("Stick", b.stick, MeshKit.Cylinder, stickMat, Vector3.zero, new Vector3(0.26f, 0.32f, 0.26f), true);
+            MeshKit.Obj("Band", b.stick, MeshKit.Cylinder, darkMat, Vector3.zero, new Vector3(0.28f, 0.06f, 0.28f), false);
+            b.stick.position = from;
+            bombs.Add(b);
+            sfx.Lift();
+            lastEvent = "bomb " + tile;
+        }
+
+        void UpdateBombs(float dt)
+        {
+            for (int i = bombs.Count - 1; i >= 0; i--)
+            {
+                var b = bombs[i];
+                b.t += dt;
+                float k = Mathf.Clamp01(b.t / b.dur);
+                b.ring.localScale = Vector3.one * Tile * 0.95f * (1f + Mathf.Sin(clock * 16f) * 0.06f);
+                b.fill.localScale = Vector3.one * Tile * 0.9f * k;
+                var target = deckRoot.TransformPoint(TilePos(b.tile)) + Vector3.up * 0.35f;
+                b.stick.position = Vector3.Lerp(b.from, target, k) + Vector3.up * Mathf.Sin(k * Mathf.PI) * 4.5f;
+                b.stick.rotation = Quaternion.Euler(clock * 400f, 0, clock * 260f);
+                if (Random.value < 0.8f) Emit(glowPs, b.stick.position + Vector3.up * 0.3f, Random.insideUnitSphere * 1.5f, HDR("#ffcf5a", 2.2f), 0.12f, 0.2f);
+                if (b.t >= b.dur) { bombs.RemoveAt(i); LandBomb(b, target); }
+            }
+        }
+
+        void LandBomb(Bomb b, Vector3 wp)
+        {
+            Explode(wp, 0.85f, Hex("#ff4a3a"));
+            sfx.Boom(false); shake = Mathf.Max(shake, 0.35f);
+            var c = grid[b.tile];
+            if (c != null && c != dragging && c != botDrag)
+            {
+                bombHits++;
+                if (c.level <= 1) { grid[b.tile] = null; Destroy(c.root.gameObject); Float(wp + Vector3.up * 1.6f, "CANNON LOST!", Hex("#ff5a4a"), 64f, 1.1f); }
+                else { c.level--; BuildCannonVis(c); c.pop = 1f; Float(wp + Vector3.up * 1.6f, "-1 LEVEL!", Hex("#ff5a4a"), 70f, 1.0f); }
+                hullFlash = 0.5f;
+                lastEvent = "bomb hit " + b.tile;
+            }
+            else if (b.wasOccupied) { dodges++; Float(wp + Vector3.up * 1.6f, "DODGED!", Hex("#7dff9a"), 70f, 0.9f); lastEvent = "dodged " + b.tile; }
+            if (bombHintsLeft > 0) bombHintsLeft--;
+            Destroy(b.ring.gameObject); Destroy(b.fill.gameObject); Destroy(b.stick.gameObject);
+        }
+
+        void ClearBombs()
+        {
+            foreach (var b in bombs) { if (b.ring) Destroy(b.ring.gameObject); if (b.fill) Destroy(b.fill.gameObject); if (b.stick) Destroy(b.stick.gameObject); }
+            bombs.Clear();
+        }
+
+        // ------------------------------------------------------------------ boss
+
+        public void StartBoss()
+        {
+            bossActive = true;
+            var e = new Enemy { kind = 3 };
+            float hs = HpScale();
+            bool retry = hasCp && cpBoss && cpTown == town && bossHpFor > 0f;
+            e.maxHp = e.hp = retry ? bossHpFor : 18f * hs * (6f + (town + 1) * 2f);
+            bossHpFor = e.maxHp;
+            e.speed = 6f; e.reward = 30 + (town + 1) * 25; e.damage = 30; e.radius = 2.6f;
+            e.pos = new Vector3(0, 0, 42f); e.wob = 0f;
+            BuildEnemyVis(e);
+            enemies.Add(e); boss = e;
+            bossBombT = 3.0f; bossShotT = 5f;
+            if (!retry) { hasCp = true; cpBoss = true; cpDist = distance; cpNext = distance + 25f; cpDeck = DeckString(); cpScrap = scrap; cpBought = bought; cpTown = town; }
+            Banner("WAR RIG!", "Beat it to free town " + (town + 1), 2.2f);
+            sfx.Hit(); shake = Mathf.Max(shake, 0.4f);
+            lastEvent = "boss " + (town + 1);
+        }
+
+        void UpdateBossMove(Enemy e, float dt)
+        {
+            var want = state == GameState.Over ? new Vector3(e.pos.x, 0, 60f) : new Vector3(Mathf.Sin(e.age * 0.55f) * 2.6f, 0f, 18f);
+            var to = want - e.pos;
+            var v = Vector3.ClampMagnitude(to * 1.2f, e.speed);
+            e.vel = Vector3.Lerp(e.vel, v, 1f - Mathf.Exp(-dt * 2f));
+            e.pos += e.vel * dt;
+        }
+
+        void UpdateBoss(float dt)
+        {
+            if (!bossActive || boss == null || boss.dead) return;
+            if (boss.pos.z > 24f) return;
+            bossBombT -= dt;
+            if (bossBombT <= 0f)
+            {
+                ThrowBomb(boss.pos + new Vector3(-0.8f, 3f, 0));
+                if (town >= 2) ThrowBomb(boss.pos + new Vector3(0.8f, 3f, 0));
+                if (town >= 4) ThrowBomb(boss.pos + new Vector3(0f, 3.4f, 0));
+                bossBombT = Mathf.Lerp(3.6f, 2.6f, Mathf.Clamp01(town / 8f));
+            }
+            bossShotT -= dt;
+            if (bossShotT <= 0f)
+            {
+                bossShotT = 4.5f;
+                var from = boss.pos + new Vector3(0, 1.8f, 1.5f); var to = new Vector3(Random.Range(-1.5f, 1.5f), 1.2f, 4.4f);
+                for (int k = 0; k < 14; k++) Emit(glowPs, Vector3.Lerp(from, to, k / 13f), Random.insideUnitSphere * 0.3f, HDR("#ff7a3a", 2.4f), 0.35f, 0.25f);
+                int dmg = 6 + town * 2;
+                hull -= dmg; hullFlash = 1f; shake = Mathf.Max(shake, 0.5f);
+                Explode(to, 0.9f, Hex("#ff7a3a")); sfx.Hit();
+                Float(to + Vector3.up * 1.5f, "-" + dmg, Hex("#ff5a5a"), 70f, 0.9f);
+            }
+        }
+
+        void BossDefeated(Enemy e)
+        {
+            for (int k = 0; k < 3; k++) Explode(e.pos + new Vector3(Random.Range(-1.5f, 1.5f), 1f + k * 0.6f, Random.Range(-1.5f, 1.5f)), 2.0f, e.baseCol);
+            sfx.Boom(true); shake = 1.1f;
+            KillEnemy(e, true);
+            bossActive = false; boss = null; bossHpFor = 0f;
+            ClearBombs();
+            for (int k = enemies.Count - 1; k >= 0; k--) { var o = enemies[k]; Explode(o.pos + Vector3.up * 0.7f, 0.8f, o.baseCol); KillEnemy(o, true); }
+            ReachTown();
         }
 
         // ------------------------------------------------------------------ cannons & shots
@@ -1076,6 +1284,7 @@ namespace Fort
             e.hp -= dmg; e.flash = 1f;
             for (int k = 0; k < 4; k++) Emit(glowPs, e.pos + Vector3.up * 0.8f, Random.insideUnitSphere * 4f, HDR("#ffd27a", 2f), 0.12f, 0.25f);
             e.vel += new Vector3(0, 0, 1.2f + level * 0.2f) * 0.5f;
+            if (e.hp <= 0f && e.kind == 3) { BossDefeated(e); return; }
             if (e.hp <= 0f)
             {
                 Explode(e.pos + Vector3.up * 0.7f, e.kind == 1 ? 1.5f : e.kind == 2 ? 0.7f : 1f, e.baseCol);
@@ -1115,14 +1324,14 @@ namespace Fort
         void ReachTown()
         {
             town++;
-            nextTownAt += TownEvery;
-            float heal = hullMax * 0.4f;
+            nextTownAt = distance + TownEvery;
+            float heal = hullMax * 0.6f;
             hull = Mathf.Min(hullMax, hull + heal);
             int bonus = 10 + town * 8;
             scrap += bonus; scrapPunch = 1f;
             sfx.Town();
-            Banner("TOWN " + town + "!", "+" + bonus + " scrap   hull repaired   checkpoint", 2.0f);
-            hasCp = true; cpDist = distance; cpNext = nextTownAt; cpDeck = DeckString(); cpScrap = scrap; cpBought = bought; cpTown = town;
+            Banner("TOWN " + town + " FREED!", "+" + bonus + " scrap   hull repaired   checkpoint", 2.4f);
+            hasCp = true; cpBoss = false; cpDist = distance; cpNext = nextTownAt; cpDeck = DeckString(); cpScrap = scrap; cpBought = bought; cpTown = town;
             lastEvent = "town " + town;
             // a little adobe town beside the road, then an arch over it
             var rng = new System.Random(town * 31);
@@ -1164,6 +1373,7 @@ namespace Fort
             for (int i = 0; i < grid.Length; i++)
             {
                 Material m = tileMat;
+                bool bombed = false; foreach (var bb in bombs) if (bb.tile == i) { bombed = true; break; }
                 if (held != null && i == hover && i != held.tile)
                 {
                     var o = grid[i];
@@ -1171,6 +1381,7 @@ namespace Fort
                 }
                 else if (held != null && grid[i] != null && grid[i] != held && grid[i].level == held.level) m = (Mathf.Sin(clock * 12f) > 0f) ? tileOk : tileMat;
                 else if (held == null && canBuy && bought == 0 && grid[i] == null) m = (Mathf.Sin(clock * 5f + i) > 0.2f) ? tileHi : tileMat;
+                if (bombed) m = tileBad;
                 if (tilePads[i].sharedMaterial != m) tilePads[i].sharedMaterial = m;
             }
         }
@@ -1253,6 +1464,12 @@ namespace Fort
             hullImg = UIKit.Img("HullFill", hbar.transform, UIKit.Rounded, Hex("#5ee07a"), new Vector2(0f, 0.5f), new Vector2(12, 0), new Vector2(hullW, 36));
             hullFill = hullImg.rectTransform; hullFill.pivot = new Vector2(0f, 0.5f);
             UIKit.Text("HullLabel", hbar.transform, "FORT HULL", 30, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(hullW, 40));
+            var bbar = UIKit.Img("BossBar", hud.transform, UIKit.Rounded, new Color(0.25f, 0.04f, 0.06f, 0.8f), topC, new Vector2(0, -292), new Vector2(hullW + 24, 52));
+            bossBar = bbar.gameObject;
+            bossFill = UIKit.Img("BossFill", bbar.transform, UIKit.Rounded, Hex("#ff3b4e"), new Vector2(0f, 0.5f), new Vector2(12, 0), new Vector2(hullW, 30)).rectTransform;
+            bossFill.pivot = new Vector2(0f, 0.5f);
+            UIKit.Text("BossLabel", bbar.transform, "WAR RIG", 30, Color.white, new Vector2(0.5f, 0.5f), new Vector2(0, 1), new Vector2(hullW, 40));
+            bossBar.SetActive(false);
 
             buildImg = UIKit.Img("Build", hud.transform, UIKit.Rounded, Hex("#ff8a2a"), botC, new Vector2(0, 170), new Vector2(620, 170));
             buildBtn = buildImg.rectTransform;
@@ -1271,7 +1488,7 @@ namespace Fort
             var t1 = UIKit.Text("Logo1", titleScreen.transform, "ROLLING", 180, Hex("#ffd84a"), topC, new Vector2(0, -250), new Vector2(1060, 210));
             var t2 = UIKit.Text("Logo2", titleScreen.transform, "FORT", 250, Hex("#ff7a3a"), topC, new Vector2(0, -460), new Vector2(1060, 260));
             t1.rectTransform.localRotation = Quaternion.Euler(0, 0, 3); t2.rectTransform.localRotation = Quaternion.Euler(0, 0, -3);
-            UIKit.Text("Sub", titleScreen.transform, "Build. Merge. Keep rolling.", 58, Color.white, topC, new Vector2(0, -640), new Vector2(1060, 80));
+            UIKit.Text("Sub", titleScreen.transform, "Merge cannons. Dodge dynamite. Free the towns.", 58, Color.white, topC, new Vector2(0, -640), new Vector2(1060, 80));
             titleTap = UIKit.Text("Tap", titleScreen.transform, "TAP TO ROLL", 90, Color.white, botC, new Vector2(0, 330), new Vector2(1060, 120));
             titleBest = UIKit.Text("Best", titleScreen.transform, "", 46, Hex("#ffe27a"), botC, new Vector2(0, 225), new Vector2(1060, 70));
 
@@ -1318,9 +1535,10 @@ namespace Fort
             if (force || d != shownDist) { shownDist = d; distText.text = d + " m"; }
             if (force || scrap != shownScrap) { shownScrap = scrap; scrapText.text = scrap.ToString(); }
             if (force || Cost != shownCost) { shownCost = Cost; buildText.text = "COST " + Cost; }
-            float into = 1f - (nextTownAt - distance) / TownEvery;
+            float into = bossActive ? 1f : 1f - (nextTownAt - distance) / TownEvery;
             townFill.sizeDelta = new Vector2(townW * Mathf.Clamp01(into), 30);
-            townText.text = "TOWN " + (town + 1) + "  " + Mathf.CeilToInt(Mathf.Max(0f, nextTownAt - distance)) + " m";
+            townText.text = bossActive ? "BEAT THE WAR RIG!" : "TOWN " + (town + 1) + "  " + Mathf.CeilToInt(Mathf.Max(0f, nextTownAt - distance)) + " m";
+            if (bossBar != null) { bossBar.SetActive(bossActive && boss != null && state == GameState.Play); if (bossActive && boss != null) bossFill.sizeDelta = new Vector2(hullW * Mathf.Clamp01(boss.hp / boss.maxHp), 30); }
         }
 
         void UpdateUI(float dt)
@@ -1342,7 +1560,9 @@ namespace Fort
             string hint = null;
             if (state == GameState.Play)
             {
-                if (guideA != null) hint = "DRAG  " + guideA.level + "  ONTO  " + guideA.level + "  =  ONE LV " + (guideA.level + 1) + " CANNON, x" + (Dmg[guideA.level + 1] / Dmg[guideA.level]).ToString("0.#") + " POWER";
+                bool bombOnCannon = false; foreach (var bb in bombs) if (grid[bb.tile] != null) { bombOnCannon = true; break; }
+                if (bombOnCannon && bombHintsLeft > 0) hint = "DYNAMITE!  DRAG THAT CANNON OUT OF THE RED CIRCLE";
+                else if (guideA != null) hint = "DRAG  " + guideA.level + "  ONTO  " + guideA.level + "  =  ONE LV " + (guideA.level + 1) + " CANNON, x" + (Dmg[guideA.level + 1] / Dmg[guideA.level]).ToString("0.#") + " POWER";
                 else if (bought == 0 && scrap >= Cost) hint = "TAP  BUILD CANNON";
                 else if (FreeTile() < 0) hint = "DECK FULL: MERGE TWINS TO MAKE ROOM";
             }
@@ -1385,7 +1605,7 @@ namespace Fort
         {
             var lv = new System.Text.StringBuilder();
             for (int i = 0; i < grid.Length; i++) lv.Append(grid[i] == null ? "." : grid[i].level.ToString());
-            return "state=" + state + " d=" + distance.ToString("0") + " hull=" + hull.ToString("0") + " scrap=" + scrap + " cost=" + Cost + " deck=" + lv + " enemies=" + enemies.Count + " kills=" + kills + " merges=" + merges + " town=" + town + " maxLv=" + maxLevel + " last='" + lastEvent + "' fps=" + (1f / Mathf.Max(0.0001f, Time.smoothDeltaTime)).ToString("0");
+            return "state=" + state + " d=" + distance.ToString("0") + " hull=" + hull.ToString("0") + " scrap=" + scrap + " cost=" + Cost + " deck=" + lv + " enemies=" + enemies.Count + " kills=" + kills + " merges=" + merges + " town=" + town + " maxLv=" + maxLevel + " bombs=" + bombs.Count + " dodges=" + dodges + " hits=" + bombHits + " boss=" + (boss != null ? boss.hp.ToString("0") + "/" + boss.maxHp.ToString("0") : "-") + " last='" + lastEvent + "' fps=" + (1f / Mathf.Max(0.0001f, Time.smoothDeltaTime)).ToString("0");
         }
 
         public void TestMerge(int from, int to) { if (grid[from] != null && grid[to] != null) DropOn(grid[from], to); }
